@@ -61,3 +61,36 @@ The ground shader is mors's `mars_ground.gdshader` logic.
   that `scale * 20 km` is a whole number (0.00041 to 0.0004, 0.0009 to
   0.001, 0.0041 to 0.004, 0.00137 to 0.00125, 0.00709 to 0.007, golden
   ratio 1.618 to 1.6), so they tile with no seam.
+
+## Eroded profile
+
+Profile 3, Eroded, is for a body whose pack holds only its large-scale
+relief. Below the pack's spacing it adds eroded ground, each level its own
+share, on top of its parent subdivided (`core/src/eroded_detail.cpp`):
+
+- **Gullies and ridges** from an erosion filter (`erosion_filter.hpp`,
+  after Rune Skovbo Johansen's Advanced Terrain Erosion Filter): branching
+  stripes down the pack's slope, one octave per level, from 600 m spacing
+  at the level that first resolves it down to about 5 m. What the next
+  octave needs (the gullies' direction and how deep they may cut) is
+  subdivided from the parent's tile, so the pattern carries on across
+  levels; it is kept in a cache of 128 tiles and made again from the
+  parent when evicted.
+- **Uneven ground**: gradient noise octaves from 1 km to 4 m, the longer
+  ones steering the gullies where the pack is flat. Octaves from 1 km to
+  125 m stand 1% of their wavelength high, from 32 m to 4 m 4%: about
+  5 degrees of RMS slope at metre spacing, inside the 2 to 10 degrees
+  measured on natural plains.
+- **Dunes** on flat lowland sand, transverse to one wind axis, at the
+  level that resolves their 280 m wavelength.
+- **Craters** as for Mars (the small crater bands).
+
+The filter's pattern is laid out per cube face and blended over 1.5 km at
+face edges. Every value is computed per lattice point or subdivided, so
+tiles agree bit for bit within and across faces (`tests/test_eroded.cpp`).
+Its maths uses `exact_math.hpp`, which gives the same bits on every
+platform.
+
+Each level from the one that first resolves 600 m costs about 30 to 60 ms
+a tile of 256 intervals; Mars costs nothing below its relief level but
+about 160 ms there.

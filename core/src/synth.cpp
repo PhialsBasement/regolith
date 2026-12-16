@@ -225,7 +225,7 @@ float DarkField::sample(double p_lat, double p_lon) const {
 }
 
 Synth::Synth(const SynthConfig &p_config) :
-		config_(p_config), noise_(std::make_unique<Noises>()) {}
+		config_(p_config), noise_(std::make_unique<Noises>()), eroded_detail_(p_config.r_ref, { p_config.intervals, p_config.border }) {}
 
 Synth::~Synth() = default;
 
@@ -477,7 +477,7 @@ double Synth::small_crater_sum(const DVec3 &p_dir, const std::vector<SmallCrater
 
 bool Synth::crater_values(TileKey p_key, const TileLayout &p_lay, int p_band, std::vector<float> &r_out) const {
 	r_out.assign(size_t(p_lay.count()), 0.0f);
-	if (config_.profile != 1) {
+	if (config_.profile != 1 && !eroded()) {
 		return false;
 	}
 	// Every crater that can reach the tile, found once.

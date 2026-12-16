@@ -400,7 +400,7 @@ void RegolithBody::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_dark_map_path"), &RegolithBody::get_dark_map_path);
 	ClassDB::bind_method(D_METHOD("set_material_param", "name", "value"), &RegolithBody::set_material_param);
 	ClassDB::bind_method(D_METHOD("bake_iso_map", "width", "height", "layer_means", "level"), &RegolithBody::bake_iso_map);
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "synthesis", PROPERTY_HINT_ENUM, "None,Mars,Phobos"), "set_synthesis", "get_synthesis");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "synthesis", PROPERTY_HINT_ENUM, "None,Mars,Phobos,Eroded"), "set_synthesis", "get_synthesis");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "dark_map_path", PROPERTY_HINT_FILE, "*.jpg,*.png"), "set_dark_map_path",
 			"get_dark_map_path");
 	ClassDB::bind_method(D_METHOD("set_surface_path", "path"), &RegolithBody::set_surface_path);
@@ -502,6 +502,7 @@ bool RegolithBody::ensure_open() {
 	sc.profile = synthesis_;
 	sc.r_ref = source_.r_ref();
 	sc.intervals = source_.layout().intervals;
+	sc.border = source_.layout().border;
 	synth_ = std::make_unique<regolith::Synth>(sc);
 	if (synthesis_ == 1 && !dark_map_path_.is_empty()) {
 		synth_->set_dark(load_dark_field(dark_map_path_));

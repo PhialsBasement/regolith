@@ -256,7 +256,7 @@ private:
 	String preset_ = "Mars";
 	regolith::Rotation rotation_ = regolith::MARS_ROTATION;
 	regolith::OrbitElements orbit_elements_ = regolith::MARS_ORBIT;
-	int synthesis_ = 0; // 0 none, 1 Mars, 2 Phobos
+	int synthesis_ = 0; // 0 none, 1 Mars, 2 Phobos, 3 Eroded
 	String dark_map_path_;
 	String surface_path_;
 	std::unique_ptr<regolith::Synth> synth_;

@@ -153,7 +153,7 @@ HeightTilePtr TileLoader::make(TileKey p_key) {
 			}
 			synth_->borehole(*tile, lay);
 		}
-	} else if (synth && level == synth_->config().relief_level) {
+	} else if (synth && !synth_->eroded() && level == synth_->config().relief_level) {
 		relief_level(p_key, *tile);
 	} else {
 		const HeightTilePtr parent = produce(p_key.parent());
@@ -169,6 +169,9 @@ HeightTilePtr TileLoader::make(TileKey p_key) {
 	if (synth) {
 		stamp_craters(p_key, *tile, 0);
 		stamp_craters(p_key, *tile, 1);
+	}
+	if (synth && synth_->eroded()) {
+		synth_->eroded_detail().add(*tile, source_.max_level(), [this](TileKey p_k) { return produce(p_k); });
 	}
 	if (synth_) {
 		synth_->geology(p_key, lay, tile->geology);

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "regolith/height_tile.hpp"
+#include "regolith/eroded_detail.hpp"
 #include "regolith/tile_layout.hpp"
 #include "regolith/vec.hpp"
 
@@ -19,9 +20,10 @@ namespace regolith {
 // whose spacing matches mors's grid: detail and dunes at 200 m,
 // the roughness band at 50 m, relief and thermal at 12.5 m.
 struct SynthConfig {
-	int profile = 0; // 0 none, 1 Mars
+	int profile = 0; // 0 none, 1 Mars, 2 Phobos, 3 Eroded
 	double r_ref = 0.0;
 	int intervals = 208;
+	int border = 2; // the pack's tile border
 	int detail_level = 7; // 200 m
 	int rough_level = 9; // 50 m
 	int relief_level = 11; // 12.5 m
@@ -42,6 +44,10 @@ public:
 	~Synth();
 
 	const SynthConfig &config() const { return config_; }
+	bool eroded() const { return config_.profile == ERODED_PROFILE; }
+	// The eroded ground below the pack; used by the Eroded profile only.
+	const ErodedDetail &eroded_detail() const { return eroded_detail_; }
+	static constexpr int ERODED_PROFILE = 3;
 	bool enabled() const { return config_.profile != 0; }
 	void set_dark(std::shared_ptr<const DarkField> p_dark) { dark_ = std::move(p_dark); }
 	// Height margin synthesis can add over the pack's bounds.
@@ -91,6 +97,7 @@ private:
 	SynthConfig config_;
 	std::unique_ptr<Noises> noise_;
 	std::shared_ptr<const DarkField> dark_;
+	ErodedDetail eroded_detail_;
 };
 
 } // namespace regolith

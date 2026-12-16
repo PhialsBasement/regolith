@@ -60,6 +60,7 @@ add_library(regolith_core STATIC
 	core/src/air.cpp
 	core/src/body_presets.cpp
 	core/src/ephemeris.cpp
+	core/src/erosion_filter.cpp
 	core/src/height_tile.cpp
 	core/src/horizon.cpp
 	core/src/kepler.cpp
@@ -67,6 +68,7 @@ add_library(regolith_core STATIC
 	core/src/pack.cpp
 	core/src/patch.cpp
 	core/src/select.cpp
+	core/src/eroded_detail.cpp
 	core/src/synth.cpp
 	core/src/tile_loader.cpp
 )
@@ -103,6 +105,7 @@ if(REGOLITH_BUILD_TESTS)
 		tests/test_ephemeris.cpp
 		tests/test_exact_math.cpp
 		tests/test_pack.cpp
+		tests/test_eroded.cpp
 		tests/test_fold.cpp
 		tests/test_horizon.cpp
 		tests/test_kepler.cpp
