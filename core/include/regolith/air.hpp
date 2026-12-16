@@ -64,7 +64,8 @@ double speed_of_sound(double p_temperature_k, double p_r_gas, double p_gamma);
 
 // Transmittance from radius p_r along a ray at cosine p_mu to
 // the local vertical, out of the air; zero if it meets the
-// ground. The CPU twin of the transmittance LUT.
+// ground. From outside the air, a ray that misses it is clear.
+// The CPU twin of the transmittance LUT.
 RGB air_transmittance(const AirModel &p_air, double p_r, double p_mu);
 
 } // namespace regolith

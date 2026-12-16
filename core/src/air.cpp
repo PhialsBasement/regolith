@@ -67,7 +67,16 @@ AirModel mars_air(double p_bottom, double p_dust_tau) {
 }
 
 RGB air_transmittance(const AirModel &p_air, double p_r, double p_mu) {
-	const double r = std::clamp(p_r, p_air.bottom, p_air.top);
+	if (p_r > p_air.top) {
+		// from outside the air: the ray reaches it, or misses it and the
+		// body entirely; from where it enters, as from inside
+		const double enter = to_sphere(p_r, p_mu, p_air.top, false);
+		if (enter < 0.0) {
+			return { 1.0, 1.0, 1.0 };
+		}
+		return air_transmittance(p_air, p_air.top, (p_r * p_mu + enter) / p_air.top);
+	}
+	const double r = std::max(p_r, p_air.bottom);
 	const double ground = to_sphere(r, p_mu, p_air.bottom, false);
 	if (ground > 0.0) {
 		return { 0.0, 0.0, 0.0 };

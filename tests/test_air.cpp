@@ -15,6 +15,7 @@ namespace {
 constexpr double EARTH_GROUND_RADIUS_M = 6360000.0;
 constexpr double MARS_GROUND_RADIUS_M = 3389500.0;
 constexpr double MARS_DUST_TAU = 0.5;
+constexpr double AU_M = 1.495978707e11;
 
 // Nearly all of the Rayleigh air lies below this height.
 constexpr double RAYLEIGH_TOP_M = 100000.0;
@@ -149,4 +150,17 @@ TEST_CASE(dust_reddens_a_low_sun) {
 	const AirModel air = mars_air(MARS_GROUND_RADIUS_M, MARS_DUST_TAU);
 	const RGB grazing = air_transmittance(air, air.bottom + 1.0, GRAZING);
 	CHECK(grazing[0] > grazing[2]);
+}
+
+// Far outside the air (another planet, 0.3 AU off), sunlight that never
+// comes near this body is untouched, and only a ray through it is cut.
+TEST_CASE(air_transmittance_from_far_outside_the_air) {
+	const AirModel air = mars_air(MARS_GROUND_RADIUS_M, MARS_DUST_TAU);
+	const double far_m = 0.3 * AU_M;
+	const double away_from_body = 0.5, through_body = -1.0;
+	const RGB clear = air_transmittance(air, far_m, away_from_body);
+	const RGB blocked = air_transmittance(air, far_m, through_body);
+	std::printf("  0.3 AU out: away %.3f, through the body %.3f\n", clear[1], blocked[1]);
+	CHECK(clear[0] == 1.0 && clear[1] == 1.0 && clear[2] == 1.0);
+	CHECK(blocked[1] == 0.0);
 }
