@@ -177,6 +177,7 @@ private:
 	regolith::AirModel model(double p_ground, double p_datum) const;
 	void attach(Camera3D *p_cam);
 	void detach();
+	bool steps_aside(RegolithSystem *p_sys, RegolithBody *p_body) const;
 	void occlusion(RegolithSystem *p_sys, RegolithBody *p_body, const regolith::DVec3 &p_eye,
 			const regolith::DVec3 &p_sun, double &r_vis) const;
 

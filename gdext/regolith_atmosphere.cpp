@@ -44,6 +44,8 @@ namespace {
 
 constexpr double AU = 1.495978707e11;
 constexpr double SUN_RADIUS = 6.957e8;
+// every atmosphere joins it, to find the one whose body is dominant
+const char *const GROUP = "regolith_atmospheres";
 // a daylit view's mean luminance: the eye's set point
 constexpr double VIEW_KEY = 0.1;
 constexpr int T_W = 256, T_H = 64, MS_N = 32, SV_W = 192, SV_H = 108, AP_N = 32, E_W = 64, E_H = 16;
@@ -629,6 +631,7 @@ void RegolithAtmosphere::_ready() {
 		return;
 	}
 	effect_.instantiate();
+	add_to_group(GROUP);
 	Ref<World3D> world = get_viewport() ? get_viewport()->get_world_3d() : Ref<World3D>();
 	Ref<Environment> env = world.is_valid() ? world->get_environment() : Ref<Environment>();
 	if (env.is_valid()) {
@@ -656,6 +659,23 @@ void RegolithAtmosphere::attach(Camera3D *p_cam) {
 	fx.push_back(effect_);
 	c->set_compositor_effects(fx);
 	attached_id_ = p_cam->get_instance_id();
+}
+
+// The dominant body's own air draws the sky and sets the sun; any
+// other body's air steps aside meanwhile.
+bool RegolithAtmosphere::steps_aside(RegolithSystem *p_sys, RegolithBody *p_body) const {
+	const RegolithBody *dominant = p_sys->dominant();
+	if (!dominant || dominant == p_body) {
+		return false;
+	}
+	TypedArray<Node> all = get_tree()->get_nodes_in_group(GROUP);
+	for (int64_t i = 0; i < all.size(); ++i) {
+		const RegolithAtmosphere *other = Object::cast_to<RegolithAtmosphere>(all[i]);
+		if (other && other != this && other->get_node_or_null(other->body_path_) == dominant) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void RegolithAtmosphere::detach() {
@@ -733,6 +753,10 @@ void RegolithAtmosphere::_process(double p_delta) {
 	if (!sys->has_body(body)) {
 		// its pack failed to open, or it is not a body of this system
 		WARN_PRINT_ONCE("RegolithAtmosphere: its body is not part of the RegolithSystem; the air is off");
+		return;
+	}
+	if (steps_aside(sys, body)) {
+		detach();
 		return;
 	}
 	attach(cam);

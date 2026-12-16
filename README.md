@@ -108,6 +108,11 @@ The sky draws nothing you could fly to: planets and moons are
 of it the air renders, for a game that wants a clearer or hazier
 look than the optical depth its weather reports.
 
+Each body with air gets its own `RegolithAtmosphere`. They all join
+the `regolith_atmospheres` group. While the system's dominant body
+has one, that one draws the sky and sets the sun and the others step
+aside; with none, every atmosphere draws as before.
+
 Data: Yale Bright Star Catalogue, 5th ed. (Hoffleit and Warren,
 1991). Milky Way: NASA/Goddard Space Flight Center Scientific
 Visualization Studio, Deep Star Maps 2020. `tools/make_sky_data.gd`
