@@ -101,6 +101,7 @@ if(REGOLITH_BUILD_TESTS)
 		tests/test_air.cpp
 		tests/test_climate.cpp
 		tests/test_ephemeris.cpp
+		tests/test_pack.cpp
 		tests/test_fold.cpp
 		tests/test_horizon.cpp
 		tests/test_kepler.cpp

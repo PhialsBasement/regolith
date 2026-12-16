@@ -13,6 +13,7 @@
 #include "regolith/synth.hpp"
 #include "regolith/tile_loader.hpp"
 #include "test.hpp"
+#include "test_pack.hpp"
 
 using namespace regolith;
 
@@ -35,56 +36,8 @@ constexpr int RANDOM_TILES_PER_LEVEL = 10;
 // Within a face, a shared sample must agree to this.
 constexpr float SEAM_TOLERANCE_M = 0.01f;
 
-// The pack's terrain: smooth swells, in pack steps.
-std::vector<int32_t> pack_tile_samples(TileKey p_key) {
-	std::vector<int32_t> samples(size_t(LAYOUT.count()));
-	for (int j = -LAYOUT.border; j <= LAYOUT.intervals + LAYOUT.border; ++j) {
-		for (int i = -LAYOUT.border; i <= LAYOUT.intervals + LAYOUT.border; ++i) {
-			const DVec3 dir = Synth::sample_dir(p_key, LAYOUT, i, j);
-			const double rho = 3000.0 * std::sin(6.0 * dir.x) * std::cos(5.0 * dir.y + dir.z);
-			samples[size_t(LAYOUT.index(i, j))] = int32_t(std::llround(rho / PACK_STEP_M));
-		}
-	}
-	return samples;
-}
-
-void add_level_keys(int p_face, int p_level, std::vector<TileKey> &r_keys) {
-	const uint32_t tiles = 1u << p_level;
-	for (uint32_t x = 0; x < tiles; ++x) {
-		for (uint32_t y = 0; y < tiles; ++y) {
-			r_keys.push_back(TileKey::make(p_face, p_level, x, y));
-		}
-	}
-}
-
-// Every tile of the pack, in the ascending order a pack needs.
-std::vector<TileKey> pack_keys() {
-	std::vector<TileKey> keys;
-	for (int face = 0; face < FACE_COUNT; ++face) {
-		for (int level = 0; level <= PACK_MAX_LEVEL; ++level) {
-			add_level_keys(face, level, keys);
-		}
-	}
-	std::sort(keys.begin(), keys.end(), [](TileKey p_a, TileKey p_b) { return p_a.bits < p_b.bits; });
-	return keys;
-}
-
 void write_pack() {
-	PackHeader header;
-	header.body = "test";
-	header.intervals = uint32_t(LAYOUT.intervals);
-	header.border = uint32_t(LAYOUT.border);
-	header.step = PACK_STEP_M;
-	header.r_ref = MARS_RADIUS_M;
-	header.codec = CODEC_MED;
-	header.max_level = PACK_MAX_LEVEL;
-	PackWriter writer;
-	writer.open(PACK_PATH, header, "");
-	for (TileKey key : pack_keys()) {
-		const std::vector<int32_t> samples = pack_tile_samples(key);
-		writer.add(key, encode_tile(samples.data(), LAYOUT.side(), CODEC_MED, 1), 0, 0);
-	}
-	writer.finish();
+	test::write_swell_pack(PACK_PATH, LAYOUT, MARS_RADIUS_M, PACK_MAX_LEVEL, PACK_STEP_M);
 }
 
 SynthConfig synth_config() {
