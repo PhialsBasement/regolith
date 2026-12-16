@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "cube_faces.hpp"
 #include "regolith/orbit.hpp"
 #include "samplers.hpp"
 #include "tile_bake.hpp"
@@ -29,6 +30,11 @@ const char *USAGE =
 		"      row 0 at +90 lat, column 0 at -180 lon, little endian; NaN or --nodata missing.\n"
 		"      The datum is a sphere of radius R, or per point a float32 raster of radii (m).\n"
 		"      Writes NAME_height.rgp (and NAME_datum.rgp with a datum raster).\n"
+		"  regolith_bake cube --name NAME --faces DIR --m M --datum-radius R --out DIR\n"
+		"        [--intervals N] [--attribution TEXT] [options]\n"
+		"      a body already on the cube lattice: DIR/face_<0..5>.f32, (M+1)^2 float32 heights (m)\n"
+		"      over a sphere of radius R each, gj rows of gi. M must be N * 2^L: level L stores\n"
+		"      the samples as they are, every coarser level filters the finer one.\n"
 		"  regolith_bake slice --in PACK --out PACK --max-level N\n"
 		"      the pack's levels up to N, tiles copied: a small pack for demos\n"
 		"  regolith_bake mars --dem TIF --areoid IMG [--craters BIN] [--pits BIN] --out DIR [options]\n"
@@ -244,6 +250,52 @@ int run_dem(const Args &p_args) {
 	return 0;
 }
 
+// The level whose lattice is the faces' own: m = intervals * 2^level.
+int cube_data_level(int64_t p_m, int p_intervals) {
+	for (int level = 0; level <= 24; ++level) {
+		if (int64_t(p_intervals) << level == p_m) {
+			return level;
+		}
+	}
+	return -1;
+}
+
+int run_cube(const Args &p_args) {
+	const std::string name = p_args.get("name");
+	const double radius = number(p_args, "datum-radius", 0.0);
+	const int64_t m = std::atoll(p_args.get("m", "0").c_str());
+	const int intervals = std::atoi(p_args.get("intervals", "256").c_str());
+	if (name.empty() || name.size() > 31 || !(radius > 0.0) || p_args.get("faces").empty()) {
+		std::fprintf(stderr, "cube: --name (up to 31 characters), --faces, --m and --datum-radius are required\n");
+		return 2;
+	}
+	const int data_level = cube_data_level(m, intervals);
+	if (intervals < 1 || intervals > 4096 || data_level < 0) {
+		std::fprintf(stderr, "cube: --m %lld is not --intervals %d times a power of two\n", (long long)m, intervals);
+		return 2;
+	}
+	CubeFaces faces;
+	std::printf("%s: faces m %lld, data level %d (%.1f m spacing)\n", name.c_str(), (long long)m, data_level,
+			std::numbers::pi / 2.0 * radius / double(m));
+	if (!faces.open(p_args.get("faces"), m, data_level + 1)) {
+		return 1;
+	}
+	const CubeFacesSampler height(faces, data_level);
+	if (p_args.has("trial")) {
+		codec_trial(height, { intervals, 2 }, trial_keys(data_level));
+		return 0;
+	}
+	BakeConfig h = config_from(p_args, name + "_height.rgp", name.c_str(), intervals, data_level, 1.0 / 4.0, radius);
+	h.header.layer = PACK_LAYER_HEIGHT;
+	h.attribution = p_args.get("attribution");
+	BakeStats hs;
+	if (!bake_pack(height, h, hs)) {
+		return 1;
+	}
+	report((name + "_height").c_str(), hs);
+	return 0;
+}
+
 // A pack's levels up to --max-level, tiles copied as they are:
 // a small pack for demos, its finer detail left to synthesis.
 int run_slice(const Args &p_args) {
@@ -395,6 +447,9 @@ int main(int p_argc, char **p_argv) {
 	}
 	if (args.mode == "dem") {
 		return run_dem(args);
+	}
+	if (args.mode == "cube") {
+		return run_cube(args);
 	}
 	if (args.mode == "slice") {
 		return run_slice(args);

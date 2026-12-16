@@ -84,6 +84,7 @@ if(REGOLITH_BUILD_BAKER)
 	add_executable(regolith_bake
 		bake/areoid.cpp
 		bake/catalog.cpp
+		bake/cube_faces.cpp
 		bake/main.cpp
 		bake/raster_dem.cpp
 		bake/phobos_icq.cpp
