@@ -8,6 +8,7 @@
 #include <random>
 
 #include "regolith/cube.hpp"
+#include "regolith/erosion_filter.hpp"
 #include "regolith/exact_math.hpp"
 #include "regolith/synth.hpp"
 #include "regolith/tile_loader.hpp"
@@ -276,4 +277,28 @@ TEST_CASE(eroded_ground_has_steep_hill_country) {
 			100.0 * LEAST_STEEP_SHARE);
 	CHECK(share >= LEAST_STEEP_SHARE);
 	std::remove(PACK_PATH);
+}
+
+namespace {
+
+// One ridged octave, wavelength 1 m and relief 1, averaged over this many
+// points a step apart: enough cells that the average settles.
+constexpr int MEAN_GRID = 1000;
+constexpr double MEAN_STEP = 0.37;
+// Each level adds its own octaves on top of the coarser level's ground; a
+// share that does not average to zero lifts the ground as levels stream in.
+constexpr double LARGEST_MEAN = 0.01;
+
+} // namespace
+
+TEST_CASE(ridged_hills_average_to_zero_height) {
+	double sum = 0.0;
+	for (int j = 0; j < MEAN_GRID; ++j) {
+		for (int i = 0; i < MEAN_GRID; ++i) {
+			sum += rough_ground(i * MEAN_STEP, j * MEAN_STEP, 1.0, 0, 0, 1.0, 1538u, GroundShape::RIDGED).height_m;
+		}
+	}
+	const double mean = sum / (double(MEAN_GRID) * MEAN_GRID);
+	std::printf("  ridged octave mean height %+.4f of its relief, at most %.2f wanted\n", mean, LARGEST_MEAN);
+	CHECK(std::fabs(mean) <= LARGEST_MEAN);
 }

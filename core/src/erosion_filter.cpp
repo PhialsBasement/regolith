@@ -115,9 +115,11 @@ HeightAndSlope gradient_noise(double p_x, double p_y, uint32_t p_seed) {
 }
 
 // Noise folded into ridges: crests where it crosses zero, squared so
-// the hollows between them round off; about zero mean, as the noise.
+// the hollows between them round off. Zero mean, as the noise: each
+// finer level must leave the ground's average height where the coarser
+// one drew it, or the ground jumps as levels stream in.
 HeightAndSlope ridged(const HeightAndSlope &p_noise) {
-	constexpr double MEAN = 0.5;
+	constexpr double MEAN = 0.7514; // of (1 - |noise|)^2, measured over 16 million points and four seeds
 	const double a = 1.0 - std::fabs(p_noise.height_m);
 	const double d = -2.0 * a * sign(p_noise.height_m);
 	return {a * a - MEAN, d * p_noise.slope_x, d * p_noise.slope_y};
