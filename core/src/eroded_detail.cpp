@@ -10,6 +10,7 @@
 #include "FastNoiseLite.h"
 #include "regolith/erosion_filter.hpp"
 #include "regolith/exact_math.hpp"
+#include "regolith/parallel_rows.hpp"
 
 namespace regolith {
 
@@ -243,29 +244,41 @@ void ErodedDetail::add(HeightTile &r_tile, int p_pack_level, const Produce &p_pr
 }
 
 ErodedDetail::StatePtr ErodedDetail::state(TileKey p_key, const Context &p_context) const {
-	{
-		std::lock_guard<std::mutex> guard(mutex_);
-		auto it = states_.find(p_key.bits);
-		if (it != states_.end()) {
-			lru_.remove(p_key.bits);
-			lru_.push_front(p_key.bits);
-			return it->second;
-		}
+	if (StatePtr kept = remembered(p_key)) {
+		return kept;
 	}
-	const StatePtr made = make_level(p_key, p_context, nullptr);
-	if (!made) {
+	return making_.get(p_key.bits, [&]() -> StatePtr {
+		// made by another thread since the look above
+		if (StatePtr kept = remembered(p_key)) {
+			return kept;
+		}
+		const StatePtr made = make_level(p_key, p_context, nullptr);
+		if (!made) {
+			return nullptr;
+		}
+		std::lock_guard<std::mutex> guard(mutex_);
+		remember(made);
+		return made;
+	});
+}
+
+ErodedDetail::StatePtr ErodedDetail::remembered(TileKey p_key) const {
+	std::lock_guard<std::mutex> guard(mutex_);
+	auto it = states_.find(p_key.bits);
+	if (it == states_.end()) {
 		return nullptr;
 	}
-	std::lock_guard<std::mutex> guard(mutex_);
-	remember(made);
-	return made;
+	lru_.splice(lru_.begin(), lru_, it->second.lru);
+	return it->second.state;
 }
 
 // Under mutex_.
 void ErodedDetail::remember(const StatePtr &p_state) const {
-	if (states_.emplace(p_state->key.bits, p_state).second) {
-		lru_.push_front(p_state->key.bits);
+	if (states_.count(p_state->key.bits)) {
+		return;
 	}
+	lru_.push_front(p_state->key.bits);
+	states_.emplace(p_state->key.bits, Remembered{ p_state, lru_.begin() });
 	while (states_.size() > STATE_CACHE_TILES) {
 		states_.erase(lru_.back());
 		lru_.pop_back();
@@ -300,7 +313,8 @@ ErodedDetail::StatePtr ErodedDetail::make_level(TileKey p_key, const Context &p_
 	const LevelShare own = level_share(level);
 	const int n = layout_.intervals;
 	const int64_t m = int64_t(n) << level;
-	for (int j = -layout_.border; j <= n + layout_.border; ++j) {
+	parallel_rows(-layout_.border, n + layout_.border, [&](int j) {
+		PackTile pack;
 		for (int i = -layout_.border; i <= n + layout_.border; ++i) {
 			const IVec3 point = fold_lattice(p_key.face(), int64_t(p_key.x()) * n + i, int64_t(p_key.y()) * n + j, m);
 			const DVec3 dir = lattice_dir(point, m);
@@ -317,10 +331,10 @@ ErodedDetail::StatePtr ErodedDetail::make_level(TileKey p_key, const Context &p_
 				continue;
 			}
 			Ground ground;
-			const bool dune_level = level == dune_level_ && ground_at(p_key, i, j, p_context, ground);
+			const bool dune_level = level == dune_level_ && ground_at(p_key, i, j, p_context, pack, ground);
 			r_tile->rho[k] += float(share / weights + (dune_level ? dunes(dir, sand_at(dir, ground)) : 0.0));
 		}
-	}
+	});
 	if (r_tile) {
 		r_tile->update_bounds(layout_);
 	}
@@ -364,10 +378,11 @@ void ErodedDetail::start_filter(State &r_state, const Context &p_context) const 
 		}
 		r_state.faces.push_back(std::move(f));
 	}
-	for (int j = -layout_.border; j <= n + layout_.border; ++j) {
+	parallel_rows(-layout_.border, n + layout_.border, [&](int j) {
+		PackTile pack;
 		for (int i = -layout_.border; i <= n + layout_.border; ++i) {
 			Ground ground;
-			if (!ground_at(r_state.key, i, j, p_context, ground)) {
+			if (!ground_at(r_state.key, i, j, p_context, pack, ground)) {
 				continue;
 			}
 			const IVec3 point = fold_lattice(r_state.key.face(), int64_t(r_state.key.x()) * n + i, int64_t(r_state.key.y()) * n + j, m);
@@ -378,7 +393,7 @@ void ErodedDetail::start_filter(State &r_state, const Context &p_context) const 
 				f.set(k, filter_start(frame(f.face, point, m, ground.dir), ground, r_state.rugged[k]));
 			}
 		}
-	}
+	});
 }
 
 // The parent's state, subdivided, for the faces this tile keeps.
@@ -469,7 +484,7 @@ double ErodedDetail::face_share(FaceState &r_face, size_t p_k, const Frame &p_fr
 
 // The pack's slope and fade target at sample (p_i, p_j) of a finer tile,
 // by Catmull-Rom over the pack tile holding its canonical sample.
-bool ErodedDetail::ground_at(TileKey p_key, int p_i, int p_j, const Context &p_context, Ground &r_ground) const {
+bool ErodedDetail::ground_at(TileKey p_key, int p_i, int p_j, const Context &p_context, PackTile &r_pack, Ground &r_ground) const {
 	const int n = layout_.intervals, level = p_key.level();
 	const int64_t m = int64_t(n) << level;
 	const IVec3 point = fold_lattice(p_key.face(), int64_t(p_key.x()) * n + p_i, int64_t(p_key.y()) * n + p_j, m);
@@ -480,8 +495,11 @@ bool ErodedDetail::ground_at(TileKey p_key, int p_i, int p_j, const Context &p_c
 	const int64_t tiles = int64_t(1) << p_context.pack_level;
 	const int64_t tx = std::min(int64_t(gx) / n, tiles - 1), ty = std::min(int64_t(gy) / n, tiles - 1);
 	const TileKey pack_key = TileKey::make(sample.face, p_context.pack_level, uint32_t(tx), uint32_t(ty));
-	const HeightTilePtr pack = p_context.produce(pack_key);
-	const StatePtr pack_state = state(pack_key, p_context);
+	if (!r_pack.tile || r_pack.key != pack_key) {
+		r_pack = { pack_key, p_context.produce(pack_key), state(pack_key, p_context) };
+	}
+	const HeightTilePtr &pack = r_pack.tile;
+	const StatePtr &pack_state = r_pack.state;
 	if (!pack || !pack_state) {
 		return false;
 	}

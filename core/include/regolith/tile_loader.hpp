@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "regolith/height_tile.hpp"
+#include "regolith/make_once.hpp"
 #include "regolith/synth.hpp"
 
 namespace regolith {
@@ -64,12 +65,17 @@ public:
 	// makes one (the main thread must not wait on that).
 	std::shared_ptr<const std::vector<uint8_t>> horizon_ready(TileKey p_key);
 	size_t pending() const;
+	// Counts every tile made ready (heights and horizon), requested or
+	// made on the way to one: a view filled while tiles were missing is
+	// stale whenever this has moved on since.
+	uint64_t ready_count() const { return ready_count_.load(); }
 	// Mean milliseconds to make one tile, and how many, by level.
 	void level_timing(int p_level, double &r_ms, uint64_t &r_count) const;
 
 private:
 	void worker();
 	HeightTilePtr make(TileKey p_key);
+	std::shared_ptr<const std::vector<uint8_t>> make_horizon(TileKey p_key, const HeightTilePtr &p_tile);
 	HeightTilePtr pre_thermal(TileKey p_key);
 	void relief_level(TileKey p_key, HeightTile &r_tile);
 	void stamp_craters(TileKey p_key, HeightTile &r_tile, int p_band);
@@ -77,7 +83,10 @@ private:
 	const Synth *synth_;
 	std::atomic<uint64_t> make_us_[32] = {};
 	std::atomic<uint64_t> make_count_[32] = {};
+	std::atomic<uint64_t> ready_count_{ 0 };
 	std::mutex horizon_mutex_;
+	MakeOnce<HeightTilePtr> making_tiles_;
+	MakeOnce<std::shared_ptr<const std::vector<uint8_t>>> making_horizons_;
 	std::mutex pre_mutex_;
 	std::unordered_map<uint64_t, HeightTilePtr> pre_;
 	std::list<uint64_t> pre_lru_;

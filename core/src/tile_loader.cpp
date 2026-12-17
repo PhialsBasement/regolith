@@ -122,15 +122,21 @@ HeightTilePtr TileLoader::produce(TileKey p_key) {
 	if (HeightTilePtr t = cache_.get(p_key)) {
 		return t;
 	}
-	const auto t0 = std::chrono::steady_clock::now();
-	HeightTilePtr tile = make(p_key);
-	if (tile) {
-		cache_.put(tile);
-	}
-	const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
-	make_us_[p_key.level()] += uint64_t(us);
-	++make_count_[p_key.level()];
-	return tile;
+	return making_tiles_.get(p_key.bits, [&] {
+		// made and cached by another thread since the look above
+		if (HeightTilePtr t = cache_.get(p_key)) {
+			return t;
+		}
+		const auto t0 = std::chrono::steady_clock::now();
+		HeightTilePtr tile = make(p_key);
+		if (tile) {
+			cache_.put(tile);
+		}
+		const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+		make_us_[p_key.level()] += uint64_t(us);
+		++make_count_[p_key.level()];
+		return tile;
+	});
 }
 
 void TileLoader::level_timing(int p_level, double &r_ms, uint64_t &r_count) const {
@@ -203,6 +209,17 @@ std::shared_ptr<const std::vector<uint8_t>> TileLoader::horizon(TileKey p_key) {
 			return tile->horizon;
 		}
 	}
+	return making_horizons_.get(p_key.bits, [&] { return make_horizon(p_key, tile); });
+}
+
+std::shared_ptr<const std::vector<uint8_t>> TileLoader::make_horizon(TileKey p_key, const HeightTilePtr &p_tile) {
+	{
+		// made by another thread since horizon() looked
+		std::lock_guard<std::mutex> guard(horizon_mutex_);
+		if (p_tile->horizon) {
+			return p_tile->horizon;
+		}
+	}
 	const std::shared_ptr<const std::vector<uint8_t>> parent = p_key.level() > 0 ? horizon(p_key.parent()) : nullptr;
 	const TileLayout lay = source_.layout();
 	const int n = lay.intervals, b = lay.border;
@@ -213,7 +230,7 @@ std::shared_ptr<const std::vector<uint8_t>> TileLoader::horizon(TileKey p_key) {
 	auto cached = [&](TileKey p_k) {
 		auto it = near.find(p_k.bits);
 		if (it == near.end()) {
-			it = near.emplace(p_k.bits, p_k == p_key ? tile : cache_.get(p_k)).first;
+			it = near.emplace(p_k.bits, p_k == p_key ? p_tile : cache_.get(p_k)).first;
 		}
 		return it->second;
 	};
@@ -242,17 +259,18 @@ std::shared_ptr<const std::vector<uint8_t>> TileLoader::horizon(TileKey p_key) {
 		for (int i = lo; i <= hi; ++i) {
 			const IVec3 q = fold_lattice(p_key.face(), int64_t(p_key.x()) * n + i, int64_t(p_key.y()) * n + j, m);
 			const bool own = i >= -b && i <= n + b && j >= -b && j <= n + b;
-			const double h = own ? double(tile->at(lay, i, j)) : height(canonical_sample(q, m));
+			const double h = own ? double(p_tile->at(lay, i, j)) : height(canonical_sample(q, m));
 			pos[size_t(j - lo) * w + size_t(i - lo)] = lattice_dir(q, m) * (source_.r_ref() + h);
 		}
 	}
 	auto page = std::make_shared<std::vector<uint8_t>>();
 	compute_horizon(pos, p_key, lay, parent.get(), *page);
 	std::lock_guard<std::mutex> guard(horizon_mutex_);
-	if (!tile->horizon) {
-		tile->horizon = page;
+	if (!p_tile->horizon) {
+		p_tile->horizon = page;
+		++ready_count_;
 	}
-	return tile->horizon;
+	return p_tile->horizon;
 }
 
 // Relief before thermal, cached apart: thermal of one tile needs

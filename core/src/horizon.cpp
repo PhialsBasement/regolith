@@ -3,6 +3,7 @@
 // not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 #include "regolith/horizon.hpp"
+#include "regolith/parallel_rows.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -77,7 +78,7 @@ void compute_horizon(const std::vector<DVec3> &p_pos, TileKey p_key, const TileL
 	const int side = horizon_side(p_lay);
 	const int quadrant = int(p_key.x() & 1u) | int((p_key.y() & 1u) << 1);
 	r_page.assign(size_t(2) * side * side * 4, 0);
-	for (int qj = 0; qj < side; ++qj) {
+	parallel_rows(0, side - 1, [&](int qj) {
 		for (int qi = 0; qi < side; ++qi) {
 			const int i0 = (qi - 1) * 4, j0 = (qj - 1) * 4;
 			const DVec3 p = p_pos[size_t(j0 - lo) * w + size_t(i0 - lo)];
@@ -100,7 +101,7 @@ void compute_horizon(const std::vector<DVec3> &p_pos, TileKey p_key, const TileL
 				r_page[(size_t(d / 4) * side * side + size_t(qj) * side + size_t(qi)) * 4 + size_t(d % 4)] = encode(angle);
 			}
 		}
-	}
+	});
 }
 
 } // namespace regolith

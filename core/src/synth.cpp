@@ -10,6 +10,7 @@
 
 #include "FastNoiseLite.h"
 #include "regolith/cube.hpp"
+#include "regolith/parallel_rows.hpp"
 
 namespace regolith {
 
@@ -494,11 +495,11 @@ bool Synth::crater_values(TileKey p_key, const TileLayout &p_lay, int p_band, st
 	if (list.empty()) {
 		return false;
 	}
-	for (int j = -p_lay.border; j <= n + p_lay.border; ++j) {
+	parallel_rows(-p_lay.border, n + p_lay.border, [&](int j) {
 		for (int i = -p_lay.border; i <= n + p_lay.border; ++i) {
 			r_out[size_t(p_lay.index(i, j))] = float(small_crater_sum(sample_dir(p_key, p_lay, i, j), list));
 		}
-	}
+	});
 	return true;
 }
 

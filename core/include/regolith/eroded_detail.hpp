@@ -13,6 +13,7 @@
 
 #include "regolith/cube.hpp"
 #include "regolith/height_tile.hpp"
+#include "regolith/make_once.hpp"
 #include "regolith/tile_layout.hpp"
 #include "regolith/vec.hpp"
 
@@ -51,12 +52,26 @@ private:
 	struct LevelShare;
 	using StatePtr = std::shared_ptr<const State>;
 
+	// The pack tile and its state the last sample used: a tile's samples
+	// mostly share one, so the shared caches are asked once per pack tile.
+	struct PackTile {
+		TileKey key;
+		HeightTilePtr tile;
+		StatePtr state;
+	};
+
+	struct Remembered {
+		StatePtr state;
+		std::list<uint64_t>::iterator lru;
+	};
+
 	struct Context {
 		int pack_level;
 		const Produce &produce;
 	};
 
 	StatePtr state(TileKey p_key, const Context &p_context) const;
+	StatePtr remembered(TileKey p_key) const;
 	void remember(const StatePtr &p_state) const;
 	StatePtr make_level(TileKey p_key, const Context &p_context, HeightTile *r_tile) const;
 	std::vector<float> neighbourhood_fade(const std::vector<float> &p_heights) const;
@@ -66,7 +81,7 @@ private:
 	double ruggedness(const Ground &p_ground) const;
 	LevelShare level_share(int p_level) const;
 	double face_share(FaceState &r_face, size_t p_k, const Frame &p_frame, double p_fade, double p_rugged, const LevelShare &p_share) const;
-	bool ground_at(TileKey p_key, int p_i, int p_j, const Context &p_context, Ground &r_ground) const;
+	bool ground_at(TileKey p_key, int p_i, int p_j, const Context &p_context, PackTile &r_pack, Ground &r_ground) const;
 	Frame frame(int p_face, const IVec3 &p_point, int64_t p_m, const DVec3 &p_dir) const;
 	std::vector<int> faces_near(TileKey p_key) const;
 	double face_weight(int p_face, const DVec3 &p_dir) const;
@@ -80,8 +95,9 @@ private:
 	TileLayout layout_;
 	int dune_level_;
 	mutable std::mutex mutex_;
-	mutable std::unordered_map<uint64_t, StatePtr> states_;
+	mutable std::unordered_map<uint64_t, Remembered> states_;
 	mutable std::list<uint64_t> lru_; // front is the most recent
+	mutable MakeOnce<StatePtr> making_;
 };
 
 } // namespace regolith
