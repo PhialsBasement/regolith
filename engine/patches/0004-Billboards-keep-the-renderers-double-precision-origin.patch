@@ -1,0 +1,58 @@
+From: PhialsBasement <155454343+PhialsBasement@users.noreply.github.com>
+Subject: [PATCH] Billboards keep the renderer's double precision origin
+
+Billboard materials (Label3D, Sprite3D, billboarded StandardMaterial3D)
+set MODELVIEW_MATRIX = VIEW_MATRIX * mat4(..., MODEL_MATRIX[3]) in float,
+throwing away the origin the double precision renderer adds in emulated
+double: a label on another planet (1e11 m out) jumped by tens of km.
+The renderer's origin is kept; single precision builds are unchanged
+(it is the same product there).
+---
+diff --git a/scene/resources/material.cpp b/scene/resources/material.cpp
+index bf56f49a42..bc1936c5ea 100644
+--- a/scene/resources/material.cpp
++++ b/scene/resources/material.cpp
+@@ -1236,11 +1236,16 @@ void vertex() {)";
+ 			// This ensures the billboard faces the camera when casting shadows.
+ 			code += R"(
+ 	// Billboard Mode: Enabled
++	// The renderer's origin is kept: in double precision builds it adds the
++	// model's and the camera's origins in emulated double, where
++	// VIEW_MATRIX * MODEL_MATRIX[3] in float loses kilometres far out.
++	vec4 billboard_origin = MODELVIEW_MATRIX[3];
+ 	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(
+ 			MAIN_CAM_INV_VIEW_MATRIX[0],
+ 			MAIN_CAM_INV_VIEW_MATRIX[1],
+ 			MAIN_CAM_INV_VIEW_MATRIX[2],
+ 			MODEL_MATRIX[3]);
++	MODELVIEW_MATRIX[3] = billboard_origin;
+ )";
+ 			if (flags[FLAG_BILLBOARD_KEEP_SCALE]) {
+ 				code += R"(
+@@ -1259,11 +1264,14 @@ void vertex() {)";
+ 			// This ensures the billboard faces the camera when casting shadows.
+ 			code += R"(
+ 	// Billboard Mode: Y-Billboard
++	// The renderer's origin is kept (see Billboard Mode: Enabled).
++	vec4 billboard_origin = MODELVIEW_MATRIX[3];
+ 	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(
+ 			vec4(normalize(cross(vec3(0.0, 1.0, 0.0), MAIN_CAM_INV_VIEW_MATRIX[2].xyz)), 0.0),
+ 			vec4(0.0, 1.0, 0.0, 0.0),
+ 			vec4(normalize(cross(MAIN_CAM_INV_VIEW_MATRIX[0].xyz, vec3(0.0, 1.0, 0.0))), 0.0),
+ 			MODEL_MATRIX[3]);
++	MODELVIEW_MATRIX[3] = billboard_origin;
+ )";
+ 			if (flags[FLAG_BILLBOARD_KEEP_SCALE]) {
+ 				code += R"(
+@@ -1292,8 +1300,10 @@ void vertex() {)";
+ 			vec4(0.0, 0.0, 1.0, 0.0),
+ 			vec4(0.0, 0.0, 0.0, 1.0));
+ )";
+-			// Set modelview.
++			// Set modelview, the renderer's origin kept (see Billboard Mode: Enabled).
++			code += "	vec4 billboard_origin = MODELVIEW_MATRIX[3];\n";
+ 			code += "	MODELVIEW_MATRIX = VIEW_MATRIX * mat_world;\n";
++			code += "	MODELVIEW_MATRIX[3] = billboard_origin;\n";
+ 			if (flags[FLAG_BILLBOARD_KEEP_SCALE]) {
+ 				code += R"(
+ 	// Billboard Keep Scale: Enabled
