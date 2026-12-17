@@ -13,9 +13,11 @@ Applied in order to the `4.7.2-stable` tag:
 | `0001` forest performance | GPU depth occlusion and shadow-receiver culling in the forward clustered renderer |
 | `0002` forest switches | turns those on and off: `rendering/forest/gpu_occlusion`, `rendering/forest/shadow_receivers` |
 | `0003` GPU profiling and terrain support | `motion_vectors_rigid` (a vertex shader runs once per frame instead of twice for motion vectors), `IN_DEPTH_PREPASS` (shaders skip shading in depth-only passes), and an opt-in GPU section profiler (`profile_clock`, `profile_add`; free unless `GODOT_SECTION_PROFILE` is set) |
+| `0004` billboards in double precision | billboard materials (Label3D, Sprite3D) keep the renderer's emulated-double origin, so a label on a body far from the render origin stays put instead of jumping by kilometres |
 
-Regolith's terrain shaders depend on all three. Together they're the
-difference between a smooth frame rate and a slideshow.
+Regolith's terrain shaders depend on the first three. Together they're
+the difference between a smooth frame rate and a slideshow. The fourth
+matters to any game with labels on a second planet.
 
 ## Build it
 
