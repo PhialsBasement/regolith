@@ -42,6 +42,23 @@ constexpr double FINE_ROUGH_RELIEF = 0.04;
 constexpr uint32_t ROUGH_SEED = 1338;
 constexpr uint32_t FINE_ROUGH_SEED = 1438;
 
+// Hill country: sharp-crested ridged hills, per octave HILL_RELIEF of its
+// wavelength high where the ground is fully rugged (a 2 km octave some
+// 250 m), none on plains. The erosion filter then cuts their valleys.
+constexpr double HILL_LONGEST_M = 2048.0; // octaves 2048, 1024, 512, 256, 128 m
+constexpr int HILL_OCTAVES = 5;
+constexpr double HILL_RELIEF = 0.12;
+constexpr uint32_t HILL_SEED = 1538;
+
+// Ruggedness, 0..1: hill country in broad patches (noise this wavelength,
+// over the first threshold some hills, over the second all), and wherever
+// the pack itself is steep; LEAST_RUGGED on the plains.
+constexpr double RUGGED_PATCH_WAVELENGTH_M = 60000.0;
+constexpr double RUGGED_PATCH_NOISE[2] = { -0.1, 0.35 };
+constexpr double RUGGED_PACK_SLOPE[2] = { 0.015, 0.08 }; // metres per metre
+constexpr double LEAST_RUGGED = 0.08;
+constexpr double RUGGED_NOISE_OFFSET = 51.0;
+
 // The filter's patterns are laid out per cube face; within this many
 // metres of a face edge the faces' patterns are blended, so no seam shows.
 constexpr double FACE_BLEND_M = 1500.0;
@@ -66,7 +83,13 @@ constexpr double SAND_LOW_FADE[2] = { -0.2, 0.3 }; // fade target: sand in the h
 constexpr double WIND_POLE_DOT[2] = { 0.85, 0.95 };
 const DVec3 WIND_AXIS = normalize(DVec3(0.31, 0.82, 0.48));
 
-const ErosionFilterSettings FILTER;
+// The filter as published, its gullies twice as deep: hill country's
+// valleys, not shallow rills. Gentle ground is still left alone.
+const ErosionFilterSettings FILTER = [] {
+	ErosionFilterSettings s;
+	s.strength = 0.1;
+	return s;
+}();
 
 double smoothstep(double p_lo, double p_hi, double p_x) {
 	const double t = std::clamp((p_x - p_lo) / (p_hi - p_lo), 0.0, 1.0);
@@ -175,6 +198,7 @@ struct ErodedDetail::FaceState {
 struct ErodedDetail::State {
 	TileKey key;
 	std::vector<float> fade; // fade target: the neighbourhood's at the pack level, the pack's below it
+	std::vector<float> rugged; // ruggedness, from the first level with detail
 	std::vector<FaceState> faces; // empty until the filter starts
 };
 
@@ -182,7 +206,7 @@ struct ErodedDetail::State {
 struct ErodedDetail::LevelShare {
 	std::vector<ErosionOctave> octaves;
 	double magnitude_m = 0.0; // the new octaves' strengths
-	int broad[2] = { 0, -1 }, fine[2] = { 0, -1 }; // new roughness octaves, first to last
+	int broad[2] = { 0, -1 }, fine[2] = { 0, -1 }, hills[2] = { 0, -1 }; // new roughness and hill octaves, first to last
 };
 
 ErodedDetail::ErodedDetail(double p_r_ref, const TileLayout &p_layout) :
@@ -261,7 +285,7 @@ ErodedDetail::StatePtr ErodedDetail::make_level(TileKey p_key, const Context &p_
 		made->fade = neighbourhood_fade(pack->rho);
 		return made;
 	}
-	if (octaves_at(level) == 0) {
+	if (octaves_at(level) == 0 && resolved_octaves(HILL_LONGEST_M, HILL_OCTAVES, spacing(level)) == 0) {
 		return made; // nothing of the detail resolved yet
 	}
 	const StatePtr parent = state(p_key.parent(), p_context);
@@ -284,7 +308,7 @@ ErodedDetail::StatePtr ErodedDetail::make_level(TileKey p_key, const Context &p_
 			double share = 0.0, weights = 0.0;
 			for (FaceState &f : made->faces) {
 				// every face's state moves on, whether or not it shows here
-				const double face = face_share(f, k, frame(f.face, point, m, dir), made->fade[k], own);
+				const double face = face_share(f, k, frame(f.face, point, m, dir), made->fade[k], made->rugged[k], own);
 				const double w = face_weight(f.face, dir);
 				share += w * face;
 				weights += w;
@@ -331,6 +355,7 @@ void ErodedDetail::start_filter(State &r_state, const Context &p_context) const 
 	const int64_t m = int64_t(n) << r_state.key.level();
 	const size_t count = size_t(layout_.count());
 	r_state.fade.assign(count, 0.0f);
+	r_state.rugged.assign(count, 0.0f);
 	for (int face : faces_near(r_state.key)) {
 		FaceState f;
 		f.face = face;
@@ -348,8 +373,9 @@ void ErodedDetail::start_filter(State &r_state, const Context &p_context) const 
 			const IVec3 point = fold_lattice(r_state.key.face(), int64_t(r_state.key.x()) * n + i, int64_t(r_state.key.y()) * n + j, m);
 			const size_t k = size_t(layout_.index(i, j));
 			r_state.fade[k] = float(ground.fade);
+			r_state.rugged[k] = float(ruggedness(ground));
 			for (FaceState &f : r_state.faces) {
-				f.set(k, filter_start(frame(f.face, point, m, ground.dir), ground));
+				f.set(k, filter_start(frame(f.face, point, m, ground.dir), ground, r_state.rugged[k]));
 			}
 		}
 	}
@@ -359,6 +385,7 @@ void ErodedDetail::start_filter(State &r_state, const Context &p_context) const 
 void ErodedDetail::inherit(State &r_state, const State &p_parent) const {
 	const int quadrant = quadrant_of(r_state.key);
 	r_state.fade = subdivided(p_parent.key, p_parent.fade, layout_, quadrant);
+	r_state.rugged = subdivided(p_parent.key, p_parent.rugged, layout_, quadrant);
 	for (int face : faces_near(r_state.key)) {
 		auto from = std::find_if(p_parent.faces.begin(), p_parent.faces.end(), [face](const FaceState &p_f) { return p_f.face == face; });
 		if (from == p_parent.faces.end()) {
@@ -373,12 +400,23 @@ void ErodedDetail::inherit(State &r_state, const State &p_parent) const {
 	}
 }
 
-// The filter's state before its first octave: it follows the pack's slope
-// and the broad uneven ground, and cuts as deep as all of it allows.
-ErosionFilterState ErodedDetail::filter_start(const Frame &p_frame, const Ground &p_ground) const {
-	const HeightAndSlope broad = rough_ground(p_frame.x_m, p_frame.y_m, BROAD_LONGEST_M, 0, BROAD_OCTAVES - 1, ROUGH_RELIEF, ROUGH_SEED);
+// How rugged the ground is: hill country's patches, and steep pack.
+double ErodedDetail::ruggedness(const Ground &p_ground) const {
+	const double patch = smoothstep(RUGGED_PATCH_NOISE[0], RUGGED_PATCH_NOISE[1],
+			noise_at(p_ground.dir * r_ref_, RUGGED_PATCH_WAVELENGTH_M, RUGGED_NOISE_OFFSET));
+	const double steep = smoothstep(RUGGED_PACK_SLOPE[0], RUGGED_PACK_SLOPE[1], length(p_ground.gradient));
+	return LEAST_RUGGED + (1.0 - LEAST_RUGGED) * std::max(patch, steep);
+}
+
+// The filter's state before its first octave: it follows the pack's slope,
+// the hills and the broad uneven ground, and cuts as deep as all of it allows.
+ErosionFilterState ErodedDetail::filter_start(const Frame &p_frame, const Ground &p_ground, double p_rugged) const {
+	HeightAndSlope broad = rough_ground(p_frame.x_m, p_frame.y_m, BROAD_LONGEST_M, 0, BROAD_OCTAVES - 1, ROUGH_RELIEF, ROUGH_SEED, GroundShape::ROLLING);
+	const HeightAndSlope hills = rough_ground(p_frame.x_m, p_frame.y_m, HILL_LONGEST_M, 0, HILL_OCTAVES - 1, HILL_RELIEF, HILL_SEED, GroundShape::RIDGED);
+	broad.slope_x += p_rugged * hills.slope_x;
+	broad.slope_y += p_rugged * hills.slope_y;
 	const HeightAndSlope fine =
-			rough_ground(p_frame.x_m, p_frame.y_m, FINE_LONGEST_M, 0, FINE_OCTAVES - 1, FINE_ROUGH_RELIEF, FINE_ROUGH_SEED);
+			rough_ground(p_frame.x_m, p_frame.y_m, FINE_LONGEST_M, 0, FINE_OCTAVES - 1, FINE_ROUGH_RELIEF, FINE_ROUGH_SEED, GroundShape::ROLLING);
 	const double steer_x = dot(p_ground.gradient, p_frame.axis_x) + broad.slope_x / p_frame.stretch_x;
 	const double steer_y = dot(p_ground.gradient, p_frame.axis_y) + broad.slope_y / p_frame.stretch_y;
 	const double steepness = exact::hypot(steer_x + fine.slope_x / p_frame.stretch_x, steer_y + fine.slope_y / p_frame.stretch_y);
@@ -398,6 +436,8 @@ ErodedDetail::LevelShare ErodedDetail::level_share(int p_level) const {
 	share.broad[1] = resolved_octaves(BROAD_LONGEST_M, BROAD_OCTAVES, is) - 1;
 	share.fine[0] = resolved_octaves(FINE_LONGEST_M, FINE_OCTAVES, was);
 	share.fine[1] = resolved_octaves(FINE_LONGEST_M, FINE_OCTAVES, is) - 1;
+	share.hills[0] = resolved_octaves(HILL_LONGEST_M, HILL_OCTAVES, was);
+	share.hills[1] = resolved_octaves(HILL_LONGEST_M, HILL_OCTAVES, is) - 1;
 	return share;
 }
 
@@ -405,7 +445,7 @@ ErodedDetail::LevelShare ErodedDetail::level_share(int p_level) const {
 // octaves and roughness octaves the level newly resolves. Where the ground
 // is too gentle to gully the filter only lifts peaks and sinks valleys:
 // that is taken back, so the ground keeps the pack's height.
-double ErodedDetail::face_share(FaceState &r_face, size_t p_k, const Frame &p_frame, double p_fade, const LevelShare &p_share) const {
+double ErodedDetail::face_share(FaceState &r_face, size_t p_k, const Frame &p_frame, double p_fade, double p_rugged, const LevelShare &p_share) const {
 	ErosionFilterState s = r_face.get(p_k);
 	for (const ErosionOctave &octave : p_share.octaves) {
 		erosion_filter_octave(s, p_frame.x_m, p_frame.y_m, octave, FILTER);
@@ -413,11 +453,15 @@ double ErodedDetail::face_share(FaceState &r_face, size_t p_k, const Frame &p_fr
 	r_face.set(p_k, s);
 	double rough = 0.0;
 	if (p_share.broad[0] <= p_share.broad[1]) {
-		rough += rough_ground(p_frame.x_m, p_frame.y_m, BROAD_LONGEST_M, p_share.broad[0], p_share.broad[1], ROUGH_RELIEF, ROUGH_SEED).height_m;
+		rough += rough_ground(p_frame.x_m, p_frame.y_m, BROAD_LONGEST_M, p_share.broad[0], p_share.broad[1], ROUGH_RELIEF, ROUGH_SEED, GroundShape::ROLLING).height_m;
 	}
 	if (p_share.fine[0] <= p_share.fine[1]) {
-		rough += rough_ground(p_frame.x_m, p_frame.y_m, FINE_LONGEST_M, p_share.fine[0], p_share.fine[1], FINE_ROUGH_RELIEF, FINE_ROUGH_SEED)
+		rough += rough_ground(p_frame.x_m, p_frame.y_m, FINE_LONGEST_M, p_share.fine[0], p_share.fine[1], FINE_ROUGH_RELIEF, FINE_ROUGH_SEED, GroundShape::ROLLING)
 						 .height_m;
+	}
+	if (p_share.hills[0] <= p_share.hills[1]) {
+		rough += p_rugged * rough_ground(p_frame.x_m, p_frame.y_m, HILL_LONGEST_M, p_share.hills[0], p_share.hills[1], HILL_RELIEF, HILL_SEED, GroundShape::RIDGED)
+									 .height_m;
 	}
 	const double unlift = p_fade * p_share.magnitude_m * s.flat_share;
 	return s.height_m + rough - unlift;

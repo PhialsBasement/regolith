@@ -237,3 +237,43 @@ TEST_CASE(eroded_ground_is_rough_at_metre_scale) {
 	CHECK(slope_rms >= LEAST_METRE_SLOPE_RMS);
 	std::remove(PACK_PATH);
 }
+
+namespace {
+
+// Level 14 on the test body: about 30 m spacing, the baseline hill slopes
+// are usually quoted at (30 m digital elevation models).
+constexpr int HILL_LEVEL = 14;
+// Hill and mountain country on Earth has a good share of its ground over
+// 30 degrees at 30 m; planet-wide, with the plains, at least 1% must be.
+const double STEEP_SLOPE = std::tan(30.0 * exact::PI / 180.0);
+constexpr double LEAST_STEEP_SHARE = 0.01;
+
+} // namespace
+
+// The ground is not all gentle: hill country has steep slopes.
+TEST_CASE(eroded_ground_has_steep_hill_country) {
+	test::write_swell_pack(PACK_PATH, LAYOUT, BODY_RADIUS_M, PACK_MAX_LEVEL, PACK_STEP_M);
+	ErodedLoader world;
+	CHECK(world.source.open(PACK_PATH));
+	const double spacing_m = BODY_RADIUS_M * exact::HALF_PI / double(int64_t(LAYOUT.intervals) << HILL_LEVEL);
+	int steep = 0, total = 0;
+	for (TileKey key : test_tiles(HILL_LEVEL)) {
+		const HeightTilePtr tile = world.loader.produce(key);
+		if (!tile) {
+			continue;
+		}
+		for (int j = 0; j < LAYOUT.intervals; ++j) {
+			for (int i = 0; i < LAYOUT.intervals; ++i) {
+				const double dx = (tile->at(LAYOUT, i + 1, j) - tile->at(LAYOUT, i, j)) / spacing_m;
+				const double dy = (tile->at(LAYOUT, i, j + 1) - tile->at(LAYOUT, i, j)) / spacing_m;
+				steep += std::hypot(dx, dy) > STEEP_SLOPE;
+				++total;
+			}
+		}
+	}
+	const double share = total > 0 ? double(steep) / total : 0.0;
+	std::printf("  %d samples %.0f m apart: %.2f%% over 30 deg, at least %.0f%% wanted\n", total, spacing_m, 100.0 * share,
+			100.0 * LEAST_STEEP_SHARE);
+	CHECK(share >= LEAST_STEEP_SHARE);
+	std::remove(PACK_PATH);
+}

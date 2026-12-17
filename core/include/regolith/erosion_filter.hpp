@@ -48,10 +48,15 @@ struct HeightAndSlope {
 	double height_m = 0.0, slope_x = 0.0, slope_y = 0.0;
 };
 
+// The shape of each noise octave: rolling ground, or sharp-crested ridges
+// with rounded hollows between them (hills, mountains).
+enum class GroundShape { ROLLING, RIDGED };
+
 // Gradient noise, octaves p_first to p_last of wavelength p_longest_m /
 // 2^octave, each p_relief of its wavelength high: the uneven ground the
 // filter cuts its gullies into where the planet itself is flat.
-HeightAndSlope rough_ground(double p_x_m, double p_y_m, double p_longest_m, int p_first, int p_last, double p_relief, uint32_t p_seed);
+HeightAndSlope rough_ground(double p_x_m, double p_y_m, double p_longest_m, int p_first, int p_last, double p_relief, uint32_t p_seed,
+		GroundShape p_shape);
 
 // The state before the first octave at a point whose broad ground slopes
 // down (p_slope_x, p_slope_y), metres per metre, with full steepness

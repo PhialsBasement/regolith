@@ -69,13 +69,19 @@ relief. Below the pack's spacing it adds eroded ground, each level its own
 share, on top of its parent subdivided (`core/src/eroded_detail.cpp`):
 
 - **Gullies and ridges** from an erosion filter (`erosion_filter.hpp`,
-  after Rune Skovbo Johansen's Advanced Terrain Erosion Filter): branching
+  after Rune Skovbo Johansen's Advanced Terrain Erosion Filter, its gullies
+  10% of their spacing deep): branching
   stripes down the pack's slope, one octave per level, from 600 m spacing
   at the level that first resolves it down to about 5 m. What the next
   octave needs (the gullies' direction and how deep they may cut) is
   subdivided from the parent's tile, so the pattern carries on across
   levels; it is kept in a cache of 128 tiles and made again from the
   parent when evicted.
+- **Hill country**: ridged noise from 2 km to 128 m, sharp-crested hills
+  each octave 12% of its wavelength high (a 2 km octave some 250 m),
+  scaled by a ruggedness of 0 to 1: high in broad patches (noise 60 km
+  across) and wherever the pack is steep, 0.08 on plains. The hills steer
+  the gullies, so the filter cuts their valleys and spurs.
 - **Uneven ground**: gradient noise octaves from 1 km to 4 m, the longer
   ones steering the gullies where the pack is flat. Octaves from 1 km to
   125 m stand 1% of their wavelength high, from 32 m to 4 m 4%: about

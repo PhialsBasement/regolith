@@ -62,9 +62,10 @@ private:
 	std::vector<float> neighbourhood_fade(const std::vector<float> &p_heights) const;
 	void start_filter(State &r_state, const Context &p_context) const;
 	void inherit(State &r_state, const State &p_parent) const;
-	ErosionFilterState filter_start(const Frame &p_frame, const Ground &p_ground) const;
+	ErosionFilterState filter_start(const Frame &p_frame, const Ground &p_ground, double p_rugged) const;
+	double ruggedness(const Ground &p_ground) const;
 	LevelShare level_share(int p_level) const;
-	double face_share(FaceState &r_face, size_t p_k, const Frame &p_frame, double p_fade, const LevelShare &p_share) const;
+	double face_share(FaceState &r_face, size_t p_k, const Frame &p_frame, double p_fade, double p_rugged, const LevelShare &p_share) const;
 	bool ground_at(TileKey p_key, int p_i, int p_j, const Context &p_context, Ground &r_ground) const;
 	Frame frame(int p_face, const IVec3 &p_point, int64_t p_m, const DVec3 &p_dir) const;
 	std::vector<int> faces_near(TileKey p_key) const;

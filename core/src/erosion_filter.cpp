@@ -114,9 +114,19 @@ HeightAndSlope gradient_noise(double p_x, double p_y, uint32_t p_seed) {
 		ga.y + ux * (gb.y - ga.y) + uy * (gc.y - ga.y) + ux * uy * (ga.y - gb.y - gc.y + gd.y) + duy * (ux * k + vc - va)};
 }
 
+// Noise folded into ridges: crests where it crosses zero, squared so
+// the hollows between them round off; about zero mean, as the noise.
+HeightAndSlope ridged(const HeightAndSlope &p_noise) {
+	constexpr double MEAN = 0.5;
+	const double a = 1.0 - std::fabs(p_noise.height_m);
+	const double d = -2.0 * a * sign(p_noise.height_m);
+	return {a * a - MEAN, d * p_noise.slope_x, d * p_noise.slope_y};
+}
+
 } // namespace
 
-HeightAndSlope rough_ground(double p_x_m, double p_y_m, double p_longest_m, int p_first, int p_last, double p_relief, uint32_t p_seed) {
+HeightAndSlope rough_ground(double p_x_m, double p_y_m, double p_longest_m, int p_first, int p_last, double p_relief, uint32_t p_seed,
+		GroundShape p_shape) {
 	// each octave turned, so no lattice axis lines up through them
 	static const struct Turns {
 		double c[MOST_ROUGH_OCTAVES], s[MOST_ROUGH_OCTAVES];
@@ -131,7 +141,10 @@ HeightAndSlope rough_ground(double p_x_m, double p_y_m, double p_longest_m, int 
 		const double wavelength = std::ldexp(p_longest_m, -octave);
 		const double c = turns.c[octave], s = turns.s[octave];
 		const double u = (c * p_x_m + s * p_y_m) / wavelength, v = (-s * p_x_m + c * p_y_m) / wavelength;
-		const HeightAndSlope n = gradient_noise(u, v, p_seed + 17 * uint32_t(octave));
+		HeightAndSlope n = gradient_noise(u, v, p_seed + 17 * uint32_t(octave));
+		if (p_shape == GroundShape::RIDGED) {
+			n = ridged(n);
+		}
 		sum.height_m += p_relief * wavelength * n.height_m;
 		sum.slope_x += p_relief * (c * n.slope_x - s * n.slope_y);
 		sum.slope_y += p_relief * (s * n.slope_x + c * n.slope_y);
