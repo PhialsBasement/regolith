@@ -150,6 +150,10 @@ public:
 	void set_night_vision(double p_v) { night_vision_ = p_v; }
 	double get_night_vision() const { return night_vision_; }
 	double get_eye_gain() const { return eye_gain_; }
+	// Sky and sun light on level ground at the datum, for a sun at cosine
+	// p_sun_cosine, per unit of sunlight above the air: {"sky", "sun"},
+	// as the terrain lights itself. Empty until the air's tables are made.
+	Dictionary get_ground_light(double p_sun_cosine) const;
 	double get_view_luminance() const { return effect_.is_valid() ? effect_->view_luminance() : 0.0; }
 	// the coefficients, per km; heights in km
 	void set_air_value(int p_index, const Variant &p_v);

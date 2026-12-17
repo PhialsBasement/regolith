@@ -501,6 +501,7 @@ void RegolithAtmosphere::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "night_vision", PROPERTY_HINT_RANGE, "1,10000000,1,exp"), "set_night_vision",
 			"get_night_vision");
 	ClassDB::bind_method(D_METHOD("get_eye_gain"), &RegolithAtmosphere::get_eye_gain);
+	ClassDB::bind_method(D_METHOD("get_ground_light", "sun_cosine"), &RegolithAtmosphere::get_ground_light);
 	ClassDB::bind_method(D_METHOD("get_view_luminance"), &RegolithAtmosphere::get_view_luminance);
 	ADD_GROUP("Air (per km, heights in km)", "air_");
 	struct P {
@@ -624,6 +625,34 @@ AirModel RegolithAtmosphere::model(double p_ground, double p_datum) const {
 	a.datum = p_datum;
 	a.top = std::max(p_datum, p_ground) + std::max(custom_.top, 1000.0);
 	return a;
+}
+
+Dictionary RegolithAtmosphere::get_ground_light(double p_sun_cosine) const {
+	constexpr int E_WIDTH = 64, E_HEIGHT = 16; // regolith_air_irradiance.glsl's table
+	RID t_rid, e_rid;
+	double base = 0.0, top = 0.0, datum = 0.0;
+	if (effect_.is_null() || air_e_tex_.is_null() || !effect_->tables(t_rid, e_rid, base, top, datum)) {
+		return Dictionary();
+	}
+	const Ref<Image> table = air_e_tex_->get_image();
+	if (table.is_null() || table->get_width() != E_WIDTH || table->get_height() != E_HEIGHT) {
+		return Dictionary();
+	}
+	// the texel whose centre is nearest, as the table's own layout puts them
+	auto texel = [](double p_unit, int p_res) {
+		return std::clamp(int(std::lround(p_unit * (p_res - 1))), 0, p_res - 1);
+	};
+	const double mu = std::clamp(p_sun_cosine, -1.0, 1.0);
+	const int x = texel(mu * 0.5 + 0.5, E_WIDTH);
+	const int y = texel((datum - base) / std::max(top - base, 1.0), E_HEIGHT);
+	const Color e = table->get_pixel(x, y);
+	const AirModel air = model(base, datum);
+	const RGB t = regolith::air_transmittance(air, datum, mu);
+	const double up = std::max(mu, 0.0);
+	Dictionary out;
+	out["sky"] = Vector3(e.r, e.g, e.b);
+	out["sun"] = Vector3(real_t(t[0] * up), real_t(t[1] * up), real_t(t[2] * up));
+	return out;
 }
 
 void RegolithAtmosphere::_ready() {
