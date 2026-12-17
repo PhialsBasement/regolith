@@ -1164,7 +1164,9 @@ bool RegolithBody::update_push_frame(DVec3 &r_cam_body) {
 	}
 	// the main camera in push-frame metres, for the morph
 	rs->material_set_param(material_, "u_eye", regolith::to_v(push_frame_.to_local_point(cam_body)));
-	if (!xf.is_equal_approx(push_xform_) || xform_id_ == 0) {
+	// exact: is_equal_approx's tolerance grows with the value, and a body
+	// far from the render origin (1e11 m) would take thousands of km as equal
+	if (xf != push_xform_ || xform_id_ == 0) {
 		push_xform_ = xf;
 		++xform_id_;
 	}
@@ -1288,6 +1290,27 @@ void RegolithBody::draw(const std::vector<regolith::SelectedNode> &p_nodes) {
 	}
 }
 
+// Rings are drawn only from the coarsest ready one inward, so coarser
+// rings' tiles go first; collision's (1000 and up) before any.
+float RegolithBody::ring_priority(int p_ring) const {
+	return float(rings_.size()) - float(p_ring);
+}
+
+// For the stats: under the camera, the height the finest drawn ring's
+// texture holds, the tile data's at that ring's level, and the camera's.
+void RegolithBody::note_ground_under_camera(const RingGeo &p_g, int p_ring, const regolith::FaceCoord &p_fc, const DVec3 &p_cam_body) {
+	const Ring &ring = rings_[size_t(p_ring)];
+	const double kx = (p_fc.s + 1.0) * 0.5 * double(p_g.m) / double(p_g.s);
+	const double ky = (p_fc.t + 1.0) * 0.5 * double(p_g.m) / double(p_g.s);
+	const int64_t T = ring_t_;
+	stat_drawn_rho_ = ring.heights.empty() ? std::nan("")
+										   : double(ring.heights[size_t(wrap(int64_t(std::floor(ky)), T) * T + wrap(int64_t(std::floor(kx)), T))]);
+	const HeightTilePtr t = cache_->get(key_at(p_fc, p_g.level));
+	stat_data_rho_ = t ? sample_tile(*t, source_.layout(), p_fc) : std::nan("");
+	stat_cam_rho_ = regolith::length(p_cam_body) - source_.r_ref();
+	stat_drawn_level_ = p_g.level;
+}
+
 bool RegolithBody::ring_rho(int p_face, int p_level, int64_t p_gi, int64_t p_gj, float &r_rho) {
 	const regolith::TileLayout lay = source_.layout();
 	const int I = lay.intervals;
@@ -1302,6 +1325,9 @@ bool RegolithBody::ring_rho(int p_face, int p_level, int64_t p_gi, int64_t p_gj,
 			memo_tile_ = cache_->get(key);
 			memo_key_ = key.bits;
 		}
+		if (up == 0 && !memo_tile_) {
+			ring_missing_.insert(key.bits);
+		}
 		if (memo_tile_) {
 			r_rho = float(tile_bilinear(*memo_tile_, lay, fi - double(tx * I), fj - double(ty * I)));
 			return up == 0;
@@ -1311,7 +1337,7 @@ bool RegolithBody::ring_rho(int p_face, int p_level, int64_t p_gi, int64_t p_gj,
 	return false;
 }
 
-void RegolithBody::update_ring_textures(int p_r, const RingGeo &p_g, int p_face0, bool p_pages_changed) {
+void RegolithBody::update_ring_textures(int p_r, const RingGeo &p_g, int p_face0) {
 	Ring &ring = rings_[size_t(p_r)];
 	const regolith::TileLayout lay = source_.layout();
 	const int I = lay.intervals;
@@ -1328,12 +1354,16 @@ void RegolithBody::update_ring_textures(int p_r, const RingGeo &p_g, int p_face0
 		ring.hor_b.assign(size_t(TQ * TQ * 4), 0);
 		ring.geo.assign(size_t(TQ * TQ * 4), 0);
 	}
-	const bool all = ring.tex_face != p_face0 || (p_pages_changed && !ring.complete);
+	// an incomplete fill is redone once any tile has become ready since,
+	// whether or not the ring was drawn then (a hidden ring is not filled)
+	const uint64_t ready = loader_->ready_count();
+	const bool all = ring.tex_face != p_face0 || (!ring.complete && ring.ready_seen != ready);
 	if (!all && ring.kx0 == kx0 && ring.ky0 == ky0 && ring.qx0 == qx0 && ring.qy0 == qy0) {
 		return;
 	}
 	memo_key_ = UINT64_MAX;
 	memo_tile_.reset();
+	ring_missing_.clear();
 	bool complete = all || ring.complete;
 	auto kept = [all](int64_t p_v, int64_t p_o, int64_t p_n) { return !all && p_o != INT64_MIN && p_v >= p_o && p_v < p_o + p_n; };
 
@@ -1379,6 +1409,11 @@ void RegolithBody::update_ring_textures(int p_r, const RingGeo &p_g, int p_face0
 			}
 			// the loader sets a tile's horizon under its lock: ask it
 			const auto horizon = t ? loader_->horizon_ready(t->key) : nullptr;
+			if (!horizon || t->key.level() != p_g.level) {
+				const int64_t n = int64_t(1) << p_g.level;
+				ring_missing_.insert(TileKey::make(fs.face, p_g.level, uint32_t(std::clamp(fs.gi / I, int64_t(0), n - 1)),
+						uint32_t(std::clamp(fs.gj / I, int64_t(0), n - 1))).bits);
+			}
 			if (!horizon) {
 				complete = false;
 				for (int c = 0; c < 4; ++c) {
@@ -1413,6 +1448,8 @@ void RegolithBody::update_ring_textures(int p_r, const RingGeo &p_g, int p_face0
 	ring.qy0 = qy0;
 	ring.tex_face = p_face0;
 	ring.complete = complete;
+	ring.ready_seen = ready;
+	ring.missing.assign(ring_missing_.begin(), ring_missing_.end());
 
 	RenderingServer *rs = RenderingServer::get_singleton();
 	auto bytes = [](const void *p_data, size_t p_size) {
@@ -1485,11 +1522,13 @@ void RegolithBody::draw_clipmap() {
 					const int64_t n = int64_t(1) << lv;
 					auto tile = [&](int64_t p_g) { return uint32_t(std::clamp((p_g >> up) / I, int64_t(0), n - 1)); };
 					const TileKey key = TileKey::make(fs.face, lv, tile(fs.gi), tile(fs.gj));
-					if (pages_.count(key.bits) && in_window(key)) {
+					// the ring's textures are filled from the CPU cache, which
+					// may have evicted a tile whose page is still on the GPU
+					if (pages_.count(key.bits) && in_window(key) && cache_->contains(key)) {
 						touch_page(key.bits);
 					} else {
 						g.ready = false;
-						loader_->request(key, 1.0f / float(1 + r));
+						loader_->request(key, ring_priority(r));
 					}
 				}
 			}
@@ -1506,14 +1545,20 @@ void RegolithBody::draw_clipmap() {
 	// tell the shader there is no coarser ring to morph to
 	PackedVector4Array ring_geo;
 	ring_geo.resize(int64_t(rings_.size()));
-	const bool pages_changed = stat_uploads_ > 0;
 	for (int r = finest; r < active; ++r) {
 		const RingGeo &g = geo[size_t(r)];
-		update_ring_textures(r, g, face0, pages_changed);
+		rings_[size_t(r)].level = g.level;
+		update_ring_textures(r, g, face0);
+		// the tiles its last fill lacked, asked for until it is complete
+		// (asks lapse each frame: loader end_frame)
+		for (uint64_t bits : rings_[size_t(r)].missing) {
+			loader_->request(TileKey{ bits }, ring_priority(r));
+		}
 		ring_geo.set(r, Vector4(real_t(g.cx - int64_t(N / 2) * g.s), real_t(g.cy - int64_t(N / 2) * g.s), real_t(g.s),
 								real_t(g.level)));
 	}
 	rs->material_set_param(material_, "ring_geo", ring_geo);
+	note_ground_under_camera(geo[size_t(finest)], finest, fc, cam_body);
 
 	int drawn = 0;
 	const uint64_t now = Time::get_singleton()->get_ticks_usec();
@@ -1966,6 +2011,13 @@ Dictionary RegolithBody::get_stats() const {
 		}
 	}
 	d["make_ms"] = levels;
+	// clipmap rings, finest first: [visible, data level, complete]
+	Array rings;
+	for (const Ring &ring : rings_) {
+		rings.push_back(Array::make(ring.visible, ring.level, ring.complete));
+	}
+	d["rings"] = rings;
+	d["under_camera"] = Array::make(stat_drawn_level_, stat_drawn_rho_, stat_data_rho_, stat_cam_rho_);
 	return d;
 }
 

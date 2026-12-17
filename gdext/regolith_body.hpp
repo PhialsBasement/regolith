@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <godot_cpp/classes/image.hpp>
@@ -181,6 +182,9 @@ private:
 		int64_t qy0 = INT64_MIN;
 		int tex_face = -1;
 		bool complete = false;
+		int level = -1; // data level it was last filled at
+		uint64_t ready_seen = 0; // the loader's ready count when last filled
+		std::vector<uint64_t> missing; // tiles the last fill lacked
 		std::vector<float> heights; // T x T, toroidal
 		std::vector<uint8_t> hor_a; // Tq x Tq RGBA8, directions 0-3
 		std::vector<uint8_t> hor_b; // directions 4-7
@@ -231,7 +235,14 @@ private:
 	// Bring ring r's textures to its current window, writing only
 	// texels that entered it (all of them after a face change or
 	// when coarser data stood in and pages arrived since).
-	void update_ring_textures(int p_r, const RingGeo &p_g, int p_face0, bool p_pages_changed);
+	void update_ring_textures(int p_r, const RingGeo &p_g, int p_face0);
+	float ring_priority(int p_ring) const;
+	void note_ground_under_camera(const RingGeo &p_g, int p_ring, const regolith::FaceCoord &p_fc, const regolith::DVec3 &p_cam_body);
+	int stat_drawn_level_ = -1;
+	double stat_drawn_rho_ = 0.0;
+	double stat_data_rho_ = 0.0;
+	double stat_cam_rho_ = 0.0;
+	std::unordered_set<uint64_t> ring_missing_; // filled by ring_rho and the fill
 	// rho at a face lattice point, from the finest cached tile at
 	// or above p_level; false when a coarser tile stood in
 	bool ring_rho(int p_face, int p_level, int64_t p_gi, int64_t p_gj, float &r_rho);
