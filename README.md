@@ -7,18 +7,20 @@ night sky, with orbital mechanics between the planets.
 
 ![Standing on Phobos: Mars turns from day to a crescent](docs/media/phobos.gif)
 
-| ![Orbit to ground](docs/media/descent.gif) | ![Martian sunset](docs/media/sunset.gif) |
+| ![Orbit to ground](docs/media/descent.gif) | ![Sunset on Solarium](docs/media/solarium_sunset.gif) |
 |---|---|
-| 400 km orbit to 3 m over Mars, one take | Mars's blue sunset |
+| 400 km orbit to 3 m over Mars, one take | Sunset on Solarium, its clouds lit from below |
 
-| ![](docs/media/mars_limb.jpg) | ![](docs/media/mars_disc.jpg) | ![](docs/media/mars_high.jpg) |
+| ![](docs/media/mars_limb.jpg) | ![](docs/media/solarium_storm.jpg) | ![](docs/media/mars_high.jpg) |
 |---|---|---|
-| 400 km orbit | Mars from 6000 km | 40 km up, through the dust |
+| 400 km orbit | A storm on Solarium | 40 km up, through the dust |
 | ![](docs/media/valles_marineris.jpg) | ![](docs/media/mars_from_phobos.jpg) | ![](docs/media/mercury_orbit.jpg) |
 | Valles Marineris | Mars from Phobos | Mercury from 300 km |
 
-Everything above is the included example, rendered in engine: Mars
-(MOLA/HRSC), Mercury (MESSENGER) and Phobos at their real positions.
+Everything above is rendered in engine: the included example's Mars
+(MOLA/HRSC), Mercury (MESSENGER) and Phobos at their real positions,
+and Solarium, a generated wet world from the game mors (eroded
+synthesis, the "Wet" weather, rain and clouds).
 
 **Built on Regolith: [MORS](https://store.steampowered.com/app/4950970/MORS/),
 a game set on true-scale Mars. If you like what you see, wishlist it on

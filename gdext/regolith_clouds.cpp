@@ -58,6 +58,9 @@ constexpr double Z_MIN = -8000.0, Z_MAX = 48000.0;
 // light cascade half widths (m) and re-bake intervals (s)
 constexpr double HALF[RegolithCloudEffect::NC] = { 24e3, 96e3, 384e3, 1536e3 };
 constexpr double INTERVAL[RegolithCloudEffect::NC] = { 3.0, 8.0, 20.0, 60.0 };
+// a cascade moved (by the eye) or carried (by the wind) this share of its
+// half-width since its bake is baked again
+constexpr double STALE_SHARE = 0.25;
 double steady_now() {
 	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -161,7 +164,10 @@ bool RegolithCloudEffect::ensure(RD *p_rd) {
 }
 
 // The next light cascade to bake: missing ones coarse first,
-// then any the eye has left (fine first), then the most overdue.
+// then any the eye has left (fine first), then the one the wind has
+// carried furthest from its bake (fast at high warp: past every
+// cascade the clouds would be lit as if nothing shaded them), then the
+// most overdue.
 int RegolithCloudEffect::pick_job(const Frame &p_f, double p_now) const {
 	const DVec3 dir = regolith::normalize(p_f.eye);
 	for (int k = NC - 1; k >= 0; --k) {
@@ -177,9 +183,21 @@ int RegolithCloudEffect::pick_job(const Frame &p_f, double p_now) const {
 		}
 		const double gx = p_f.datum * regolith::dot(dir, c.e) / ca;
 		const double gy = p_f.datum * regolith::dot(dir, c.n) / ca;
-		if (std::max(std::fabs(gx), std::fabs(gy)) > 0.25 * HALF[k]) {
+		if (std::max(std::fabs(gx), std::fabs(gy)) > STALE_SHARE * HALF[k]) {
 			return k;
 		}
+	}
+	int stalest = -1;
+	double furthest = STALE_SHARE;
+	for (int k = 0; k < NC; ++k) {
+		const double carried = regolith::length(p_f.drift - casc_[size_t(k)].drift) / HALF[k];
+		if (carried > furthest) {
+			furthest = carried;
+			stalest = k;
+		}
+	}
+	if (stalest >= 0) {
+		return stalest;
 	}
 	int best = -1;
 	double worst = 1.0;
