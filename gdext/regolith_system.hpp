@@ -139,6 +139,9 @@ public:
 	// How much of the sun's disc clears the terrain at p_pos, 0..1
 	// (terrain only: eclipses are get_eclipse_visibility); NaN without a body.
 	double get_sun_visibility(const Vector3 &p_pos, const String &p_body = String()) const;
+	// Where the render-space segment first enters the body's ground (its
+	// generated ground and the edits), a share of its length; NaN if never.
+	double get_ground_hit(const Vector3 &p_from, const Vector3 &p_to, const String &p_body = String()) const;
 	double get_radius(const Vector3 &p_pos, const String &p_body = String()) const;
 	String get_dominant_name() const;
 	bool get_frame_rotating() const { return rotating_; }

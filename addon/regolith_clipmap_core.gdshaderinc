@@ -8,6 +8,8 @@ render_mode cull_disabled, diffuse_burley, specular_schlick_ggx, motion_vectors_
 // draw_clipmap), lit by the sun and the air per point. What the
 // ground looks like is the surface, inlined at the marker below.
 
+#include "res://addons/regolith/regolith_ground_common.gdshaderinc"
+
 // Per ring, set by RegolithBody::draw_clipmap.
 instance uniform vec4 u_center; // ring centre (push frame), r_center
 instance uniform vec4 u_qc; // warped cube point of the centre, |q|
@@ -16,14 +18,6 @@ instance uniform vec4 u_ccos; // cos(pi/4 * centre / m), stride
 instance uniform vec4 u_ring; // grid min corner (face0 lattice), level, face0
 instance uniform vec4 u_debug; // ring, quads, rho_c, skirt depth
 instance uniform vec4 u_hole; // finer ring's footprint, grid steps
-instance uniform vec4 u_dom0; // texture domains: fract uv, hex lattice
-instance uniform vec4 u_dom1;
-instance uniform vec4 u_dom2;
-instance uniform vec4 u_dom3;
-instance uniform vec4 u_dom4;
-instance uniform vec4 u_cliff_u;
-instance uniform vec4 u_cliff_v;
-instance uniform vec4 u_nmod; // face metres mod 20 km
 // 0 to 1 as a newly shown ring blends from the coarser one's shape
 instance uniform float u_fade = 1.0;
 
@@ -52,27 +46,18 @@ uniform int intervals = 208;
 uniform int border = 2;
 uniform int geology_side = 55;
 uniform float face_edge_m = 5324000.0;
-// 1 rings, 2 morph, 3 normals, 4 terrain shadow
+// 1 rings, 2 morph, 3 normals, 4 terrain shadow, 5 dug ground's mask
 uniform int debug_mode = 0;
-// profiling: each set bit skips one section, neutral output;
-// 1 heights normal, 2 sun, 2048 full work in depth passes
-uniform int prof_skip = 0;
 uniform vec3 u_eye; // main camera, push-frame metres
-// Dust optical depth, for the sun without RegolithAtmosphere:
-// 0 by default, so a body with no atmosphere node is airless
-uniform float dust_tau = 0.0;
-uniform mat3 u_to_body = mat3(1.0); // node space -> body-fixed
-uniform vec3 sun_body = vec3(0.0, 0.0, 1.0);
-// RegolithAtmosphere's air, per point: the sun through it (its
-// transmittance table) and the sky's light (irradiance table)
-uniform bool air_on = false;
-uniform sampler2D air_t : filter_linear, repeat_disable;
-uniform sampler2D air_e : filter_linear, repeat_disable;
-uniform vec4 air_shape = vec4(0.0); // table base, top, datum, r_ref
-uniform float sun_top = 0.0; // the sun's energy above the air
-// the airglow's light on level ground, at the eye's adaptation
-uniform vec3 night_glow = vec3(0.0);
-varying vec3 v_sun_t; // the sun's colour through the air here
+
+// Dug ground (RegolithVolume): edited chunks of the body-fixed lattice
+// round the camera, 1 where the generated ground gives way to their meshes
+uniform highp sampler3D volume_mask : filter_nearest, repeat_disable;
+uniform int volume_chunks = 0; // per side of volume_mask; 0: nothing dug
+uniform vec3 volume_offset; // the push anchor from volume_mask's first chunk, body-fixed m
+const float VOLUME_CHUNK_M = 16.0; // regolith/volume_edits.hpp CHUNK_M
+const float VOLUME_VOXEL_M = 1.0; // and VOXEL_M
+varying vec3 v_model; // the vertex, node space
 
 varying vec2 v_g; // data units from the ring's min corner
 varying vec2 v_local; // face metres from the ring centre
@@ -82,39 +67,6 @@ varying vec3 v_ts; // position per data unit along grid x
 varying vec3 v_tt; // and along grid y
 varying vec3 v_up;
 varying float v_morph;
-varying float v_sun_vis; // terrain shadow, for the sun only
-varying vec3 v_up_view; // local vertical, view space
-varying float v_spec; // the material's SPECULAR, for light()
-
-// What a surface is given, per pixel.
-struct TerrainPoint {
-	vec3 normal; // geometric normal, model space
-	vec3 up; // local vertical, model space
-	float slope; // 1 - dot(normal, up): 0 level
-	float height; // metres over the body's reference radius
-	vec3 body_dir; // unit, body-fixed: lat asin(z), lon atan(y, x)
-	vec2 local; // face metres from the ring centre: precise near
-	vec2 noise_m; // metres, wrapping every 20 km: noise coordinates
-	vec4 dd; // d(local)/dx, d(local)/dy: texture gradients
-	vec4 geology; // RegolithBody's geology map here
-	vec3 axis_x; // model-space tangent along the face grid's x
-	vec3 axis_y; // and its y
-	float eye_height; // the camera over this point, metres
-	float ring; // clipmap ring, 0 nearest
-};
-
-// What a surface returns; it starts at the defaults below.
-struct TerrainSurface {
-	vec3 albedo;
-	float roughness;
-	float specular;
-	vec3 normal; // model space; starts as the geometric normal
-	vec3 normal_map; // tangent space along axis_x / axis_y
-	float normal_map_depth; // 0: no normal map
-	float ao;
-	float ao_light_affect;
-	vec3 emission;
-};
 
 const float QP = 0.7853981633974483;
 // ground facing the eye less than this (cos) is turned away from it
@@ -283,6 +235,7 @@ void vertex() {
 	bool in_hole = UV.x >= 0.0 && UV.x >= u_hole.x && UV.x + 1.0 <= u_hole.z && UV.y >= u_hole.y && UV.y + 1.0 <= u_hole.w;
 	if (in_hole) {
 		VERTEX = vec3(0.0);
+		v_model = vec3(0.0);
 		NORMAL = vec3(0.0, 1.0, 0.0);
 		v_g = vec2(0.0);
 		v_past = vec2(-1.0);
@@ -362,6 +315,7 @@ void vertex() {
 		v_local = (g_rel - vec2(half_n * float(s))) * (face_edge_m / mf);
 		v_morph = morph;
 		VERTEX = p;
+		v_model = p;
 		NORMAL = dir;
 		profile_add(2, t_pos);
 	}
@@ -393,44 +347,35 @@ float sun_visibility(vec3 up, vec3 ts, vec3 tt, vec3 hp, vec3 world) {
 	return smoothstep(-0.006, 0.006, asin(clamp(s_e, -1.0, 1.0)) - hz);
 }
 
-float air_sub(float u, float res) {
-	return (u + 0.5 / res) * (res / (res + 1.0));
-}
-
-// regolith_air_common.glsli's transmittance_uv, 256 x 64
-vec2 air_t_uv(float r, float mu) {
-	float bot = air_shape.x, top = air_shape.y;
-	float h2 = (top - bot) * (top + bot);
-	float big_h = sqrt(max(h2, 0.0));
-	float rho = sqrt(max((r - bot) * (r + bot), 0.0));
-	float disc = (top - r) * (top + r) + r * r * mu * mu;
-	float d = max(0.0, -r * mu + sqrt(max(disc, 0.0)));
-	float d_min = top - r;
-	float d_max = rho + big_h;
-	float x_mu = clamp((d - d_min) / max(d_max - d_min, 1e-3), 0.0, 1.0);
-	return vec2(air_sub(x_mu, 256.0), air_sub(clamp(rho / big_h, 0.0, 1.0), 64.0));
-}
-
-// regolith_air_irradiance.glsl's table, 64 x 16
-vec2 air_e_uv(float r, float mu) {
-	vec2 uv = vec2(mu * 0.5 + 0.5, (r - air_shape.x) / (air_shape.y - air_shape.x));
-	return clamp(vec2(air_sub(uv.x, 64.0), air_sub(uv.y, 16.0)), 0.0, 1.0);
-}
-
-// Precise texture domains for surfaces: per ring, a texture's
-// large coordinate part (fract uv, hex lattice) for scales
-// domain_scale(id), so tiling stays exact at any distance.
-vec4 domain(int id) {
-	return id == 1 ? u_dom1 : (id == 2 ? u_dom2 : (id == 3 ? u_dom3 : (id == 4 ? u_dom4 : u_dom0)));
-}
-
-float domain_scale(int id) {
-	return id == 1 ? 0.0225 : (id == 2 ? 0.25 : (id == 3 ? 0.3335 : (id == 4 ? 0.04 : 0.5)));
-}
-
 // @surface
 
+bool volume_edited(vec3 p_body) {
+	ivec3 c = ivec3(floor(p_body / VOLUME_CHUNK_M));
+	if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(volume_chunks)))) {
+		return false;
+	}
+	return texelFetch(volume_mask, c, 0).r > 0.5;
+}
+
+// VolumeEdits::masked: inside the edited chunks and a voxel in from their
+// outside, where their meshes stand in for this ground
+bool volume_masked(vec3 p_model) {
+	if (volume_chunks == 0) {
+		return false;
+	}
+	vec3 b = u_to_body * p_model + volume_offset;
+	float v = VOLUME_VOXEL_M;
+	return volume_edited(b) && volume_edited(b + vec3(v, 0.0, 0.0)) && volume_edited(b - vec3(v, 0.0, 0.0))
+			&& volume_edited(b + vec3(0.0, v, 0.0)) && volume_edited(b - vec3(0.0, v, 0.0))
+			&& volume_edited(b + vec3(0.0, 0.0, v)) && volume_edited(b - vec3(0.0, 0.0, v));
+}
+
 void fragment() {
+	// debug 5: the mask shown, green, instead of cut away
+	bool dug_away = volume_masked(v_model);
+	if (dug_away && debug_mode != 5) {
+		discard;
+	}
 	// Past a cube corner (both axes off face0) there is no face:
 	// fold_grid squashes it onto the cube edge, a false wall. The
 	// strips past one edge each already cover the faces there.
@@ -523,6 +468,7 @@ void fragment() {
 	sf.emission = vec3(0.0);
 	uint t_surf = profile_clock(3);
 	surface(tp, sf);
+	apply_wetness(ground_wetness(tp.body_dir), sf);
 	profile_add(3, t_surf);
 
 	if (debug_mode == 1) {
@@ -531,6 +477,8 @@ void fragment() {
 		sf.albedo = vec3(v_morph, 1.0 - v_morph, 0.15);
 	} else if (debug_mode == 3) {
 		sf.albedo = n * 0.5 + 0.5;
+	} else if (debug_mode == 5) {
+		sf.albedo = dug_away ? vec3(0.1, 1.0, 0.1) : sf.albedo * 0.5;
 	} else if (debug_mode == 4) {
 		// sun visibility, tinted by ring
 		sf.albedo = vec3(v_sun_vis) * (0.75 + 0.25 * cos(6.2831853 * (u_debug.x / 7.0 + vec3(0.0, 0.33, 0.67))));
@@ -552,62 +500,9 @@ void fragment() {
 	EMISSION = sf.emission;
 	if (air_on) {
 		// this point's own sun and sky, wherever the camera is
-		vec3 db = tp.body_dir;
-		float rr = air_shape.w + v_rho;
-		float mu = dot(db, normalize(sun_body));
-		// behind the planet's own limb: night
-		float dip = sqrt(max((rr - air_shape.z) * (rr + air_shape.z), 0.0)) / rr;
-		float day_side = smoothstep(-0.004, 0.004, mu + dip);
-		vec3 tr = textureLod(air_t, air_t_uv(rr, mu), 0.0).rgb * day_side;
-		v_sun_t = tr;
-		vec3 sky = textureLod(air_e, air_e_uv(rr, mu), 0.0).rgb;
-		// the sky above, the lit ground around, by the facing
-		float dome = 0.5 + 0.5 * dot(NORMAL, v_up_view);
-		vec3 bounce = ALBEDO * (tr * max(mu, 0.0) + sky);
-		EMISSION += ALBEDO * ((sky * dome + bounce * (1.0 - dome)) * sun_top + night_glow * dome);
+		vec3 sun_t;
+		EMISSION += air_emission(tp.body_dir, v_rho, ALBEDO, NORMAL, v_up_view, sun_t);
+		v_sun_t = sun_t;
 	}
 	} // the depth-pass branch above
-}
-
-// Godot's Burley diffuse and GGX specular. Without the physical
-// air the sun splits by the dust: the direct beam, which shadows
-// block, and skylight scattered down, which no shadow removes.
-void light() {
-	float ndl = clamp(dot(NORMAL, LIGHT), 0.0, 1.0);
-	float direct = 1.0;
-	// the physical air: the sun through it here, the sky as above
-	bool own_sun = air_on && LIGHT_IS_DIRECTIONAL;
-	if (LIGHT_IS_DIRECTIONAL && !own_sun && dust_tau > 0.0) {
-		float s_e = dot(LIGHT, v_up_view);
-		direct = exp(-dust_tau / max(s_e + 0.05, 0.05));
-		// most dust scatter is forward: about 3/4 reaches the ground
-		float sky = (1.0 - direct) * 0.75 * clamp(s_e, 0.0, 1.0);
-		float dome = 0.5 + 0.5 * dot(NORMAL, v_up_view);
-		DIFFUSE_LIGHT += LIGHT_COLOR * sky * dome / PI;
-	}
-	if (ndl > 0.0) {
-		// Godot's own BRDF (scene_forward_lights_inc.glsl)
-		float vis = LIGHT_IS_DIRECTIONAL ? v_sun_vis * direct : 1.0;
-		vec3 hv = normalize(LIGHT + VIEW);
-		float ndv = max(dot(NORMAL, VIEW), 1e-4);
-		float ldh = clamp(dot(LIGHT, hv), 0.0, 1.0);
-		float ndh = clamp(dot(NORMAL, hv), 0.0, 1.0);
-		float r = ROUGHNESS;
-		float fd90m1 = 2.0 * ldh * ldh * r - 0.5;
-		float fl = 1.0 + fd90m1 * pow(1.0 - ndl, 5.0);
-		float fv = 1.0 + fd90m1 * pow(1.0 - ndv, 5.0);
-		vec3 lit = own_sun ? sun_top * PI * v_sun_t * ATTENUATION * v_sun_vis : LIGHT_COLOR * ATTENUATION * vis;
-		DIFFUSE_LIGHT += lit * fl * fv * ndl / PI;
-		// dielectric f0 from the material's specular (fragment);
-		// SPECULAR_AMOUNT here is the light's own multiplier
-		float a = r * r;
-		float a2 = a * a;
-		float dd = 1.0 + (a2 - 1.0) * ndh * ndh;
-		float d = a2 / (PI * dd * dd);
-		float g = 0.5 / (ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2));
-		float f0 = 0.16 * v_spec * v_spec;
-		float f90 = clamp(f0 * 50.0, 0.0, 1.0);
-		float f = f0 + (f90 - f0) * pow(1.0 - ldh, 5.0);
-		SPECULAR_LIGHT += lit * ndl * d * f * g * SPECULAR_AMOUNT;
-	}
 }

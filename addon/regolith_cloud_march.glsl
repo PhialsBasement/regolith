@@ -21,6 +21,9 @@ layout(set = 0, binding = 6) uniform sampler3D light1;
 layout(set = 0, binding = 7) uniform sampler3D light2;
 layout(set = 0, binding = 8) uniform sampler3D light3;
 
+// clouds this high above the horizon get no haze: sin(5 degrees)
+const float HAZE_CLEAR_SIN = 0.0872;
+
 vec2 light_tap(int k, vec3 uvw) {
 	if (k == 0) {
 		return textureLod(light0, uvw, 0.0).rg;
@@ -189,8 +192,12 @@ void main() {
 		if (ww > 0.0) {
 			cloud_t = tw / ww;
 			// haze over the cloud's depth: it fades into what
-			// lies behind, which already carries the scene's fog
-			float blend = 1.0 - exp(-p.fog.w * cloud_t);
+			// lies behind, which already carries the scene's fog.
+			// Only toward the horizon: looking up through a storm
+			// the clouds stand clear (mu, the ray's rise per metre,
+			// is the sine of its elevation)
+			float to_horizon = 1.0 - smoothstep(0.0, HAZE_CLEAR_SIN, mu);
+			float blend = (1.0 - exp(-p.fog.w * cloud_t)) * to_horizon;
 			ins *= 1.0 - blend;
 			trans = mix(trans, 1.0, blend);
 		}

@@ -40,6 +40,7 @@
 #include "regolith_collider.hpp"
 #include "regolith_engine.hpp"
 #include "regolith_system.hpp"
+#include "surface_domains.hpp"
 
 using namespace godot;
 using regolith::DVec3;
@@ -62,6 +63,13 @@ constexpr float NO_MORPH = 1e30f;
 // Patches are virtual tiles two levels below the collision
 // tiles: a 4x4 split of each.
 constexpr int PATCH_SPLIT_LEVELS = 2;
+// get_volume_edits: doubles per edit
+constexpr int EDIT_FIELDS = 9;
+// Edited chunks reach this many collision cells past an edit (and a few
+// metres more): terrain collision kept beside them, which reaches a cell
+// into them, then never stands in dug ground.
+constexpr double VOLUME_MARGIN_CELLS = 2.0;
+constexpr double VOLUME_MARGIN_EXTRA_M = 2.0;
 
 std::string path_of(const String &p_res) {
 	return regolith_disk_path(p_res);
@@ -298,6 +306,9 @@ void RegolithBody::set_material_param(const StringName &p_name, const Variant &p
 	if (material_.is_valid()) {
 		RenderingServer::get_singleton()->material_set_param(material_, p_name, value);
 	}
+	if (volume_) {
+		volume_->set_param(p_name, value);
+	}
 }
 
 RegolithBody::RegolithBody() {
@@ -408,6 +419,13 @@ void RegolithBody::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "surface_path", PROPERTY_HINT_FILE, "*.gdshaderinc"), "set_surface_path",
 			"get_surface_path");
 	ClassDB::bind_method(D_METHOD("is_collision_ready_at", "position"), &RegolithBody::is_collision_ready_at);
+	ClassDB::bind_method(D_METHOD("add_volume_edit", "kind", "position", "radius", "normal", "strength"), &RegolithBody::add_volume_edit,
+			DEFVAL(Vector3()), DEFVAL(1.0));
+	ClassDB::bind_method(D_METHOD("volume_change", "kind", "position", "radius", "normal", "strength"), &RegolithBody::volume_change,
+			DEFVAL(Vector3()), DEFVAL(1.0));
+	ClassDB::bind_method(D_METHOD("get_volume_edits"), &RegolithBody::get_volume_edits);
+	ClassDB::bind_method(D_METHOD("set_volume_edits", "edits"), &RegolithBody::set_volume_edits);
+	ClassDB::bind_method(D_METHOD("clear_volume_edits"), &RegolithBody::clear_volume_edits);
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "pack_path", PROPERTY_HINT_FILE, "*.rgp"), "set_pack_path", "get_pack_path");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "datum_path", PROPERTY_HINT_FILE, "*.rgp"), "set_datum_path", "get_datum_path");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "system"), "set_system_path", "get_system_path");
@@ -546,6 +564,17 @@ bool RegolithBody::ensure_open() {
 		return false;
 	};
 	selector_.ready = [this](TileKey p_k) { return pages_.count(p_k.bits) != 0; };
+	RegolithVolume::Ground ground;
+	// the ground as drawn nearest: the finest level, made on demand
+	ground.surface = [this](const DVec3 &p_dir) {
+		const regolith::FaceCoord fc = regolith::dir_to_face(p_dir);
+		const HeightTilePtr t = loader_ ? loader_->produce(key_at(fc, max_level_)) : nullptr;
+		return t ? source_.r_ref() + sample_tile(*t, source_.layout(), fc) : source_.r_ref();
+	};
+	ground.synth = synth_.get();
+	ground.r_ref = source_.r_ref();
+	const double cell_m = regolith::Selector::node_edge(source_.r_ref(), collision_level_) / source_.layout().intervals;
+	volume_ = std::make_unique<RegolithVolume>(VOLUME_MARGIN_CELLS * cell_m + VOLUME_MARGIN_EXTRA_M, std::move(ground));
 	opened_ = true;
 	return true;
 }
@@ -593,6 +622,17 @@ double RegolithBody::sun_visibility(const DVec3 &p_dir, const DVec3 &p_sun) {
 		return regolith::sun_visibility(*page, lay, gi, gj, p_dir, ti, tj, p_sun);
 	}
 	return std::numeric_limits<double>::quiet_NaN();
+}
+
+double RegolithBody::sun_visibility_at(const DVec3 &p_point, const DVec3 &p_sun) {
+	if (volume_ && volume_->edits().sun_blocked(p_point, regolith::normalize(p_sun), volume_->ground().surface)) {
+		return 0.0;
+	}
+	return sun_visibility(regolith::normalize(p_point), p_sun);
+}
+
+double RegolithBody::first_solid(const DVec3 &p_from, const DVec3 &p_to) const {
+	return volume_ ? volume_->edits().first_solid(p_from, p_to, volume_->ground().surface) : std::nan("");
 }
 
 void RegolithBody::height_grid(int p_w, int p_h, int p_level, std::vector<float> &r_out) {
@@ -647,7 +687,7 @@ void RegolithBody::create_render_resources() {
 	regolith_engine_warn_once();
 	if (clip_quads_ > 0) {
 		// the engine's terrain with this body's surface
-		shader_ = regolith_clipmap_shader(surface_path_);
+		shader_ = regolith_ground_shader(RegolithGroundShader::CLIPMAP, surface_path_);
 	} else {
 		WARN_PRINT("RegolithBody '" + String(get_name()) + "': clip_quads 0 selects the LEGACY CDLOD terrain, " +
 				"MORS's fixed Mars material: surface_path and the per-point air light are ignored. " +
@@ -693,6 +733,13 @@ void RegolithBody::create_render_resources() {
 	const Array keys = material_params_.keys();
 	for (int i = 0; i < keys.size(); ++i) {
 		rs->material_set_param(material_, keys[i], material_params_[keys[i]]);
+	}
+	if (volume_ && clip_quads_ > 0) {
+		volume_->set_shader(regolith_ground_shader(RegolithGroundShader::VOLUME, surface_path_));
+		volume_->set_param("debug_mode", debug_mode_);
+		for (int i = 0; i < keys.size(); ++i) {
+			volume_->set_param(keys[i], material_params_[keys[i]]);
+		}
 	}
 	rs->material_set_param(material_, "intervals", lay.intervals);
 	rs->material_set_param(material_, "border", lay.border);
@@ -961,6 +1008,9 @@ void RegolithBody::set_debug_mode(int p_v) {
 	if (material_.is_valid()) {
 		RenderingServer::get_singleton()->material_set_param(material_, "debug_mode", debug_mode_);
 	}
+	if (volume_) {
+		volume_->set_param("debug_mode", debug_mode_);
+	}
 }
 
 bool RegolithBody::upload(TileKey p_key, bool p_make_horizon) {
@@ -1084,6 +1134,10 @@ void RegolithBody::_process(double p_delta) {
 	const uint64_t t0 = Time::get_singleton()->get_ticks_usec();
 	if (clip_quads_ > 0) {
 		draw_clipmap();
+		if (volume_ && push_valid_) {
+			const DVec3 cam_body = regolith::to_body_point(sys->frame_for(this), regolith::to_d(cam->get_global_position()));
+			volume_->draw(get_world_3d()->get_scenario(), push_frame_, push_xform_, cam_body, material_);
+		}
 		loader_->end_frame();
 		stat_select_ms_ = 0.0;
 		stat_draw_ms_ = double(Time::get_singleton()->get_ticks_usec() - t0) * 1e-3;
@@ -1159,8 +1213,11 @@ bool RegolithBody::update_push_frame(DVec3 &r_cam_body) {
 	{
 		const RegolithSystem::Pose &bp = sys->pose_of(this);
 		const regolith::DVec3 sun = regolith::normalize(sys->central_heliocentric(sys->get_time()) * -1.0 - bp.position / 1.495978707e11);
-		rs->material_set_param(material_, "sun_body",
-				Vector3(real_t(regolith::dot(bp.axes[0], sun)), real_t(regolith::dot(bp.axes[1], sun)), real_t(regolith::dot(bp.axes[2], sun))));
+		const Vector3 sun_body(real_t(regolith::dot(bp.axes[0], sun)), real_t(regolith::dot(bp.axes[1], sun)), real_t(regolith::dot(bp.axes[2], sun)));
+		rs->material_set_param(material_, "sun_body", sun_body);
+		if (volume_) {
+			volume_->set_param("sun_body", sun_body);
+		}
 	}
 	// the main camera in push-frame metres, for the morph
 	rs->material_set_param(material_, "u_eye", regolith::to_v(push_frame_.to_local_point(cam_body)));
@@ -1627,7 +1684,7 @@ void RegolithBody::draw_clipmap() {
 					Vector4(real_t(min_x), real_t(min_y), real_t(g.level), real_t(face0)));
 			rs->instance_geometry_set_shader_parameter(inst, "u_debug",
 					Vector4(real_t(r), real_t(N), real_t(rho_c), real_t(1.0 + 0.01 * double(N) * g.spacing)));
-			push_domains(inst, double(2 * g.cx - g.m) / md, double(2 * g.cy - g.m) / md, rho_c);
+			push_surface_domains(inst, source_.r_ref(), double(2 * g.cx - g.m) / md, double(2 * g.cy - g.m) / md, rho_c);
 			const real_t ext = real_t(double(N) * g.spacing + 3000.0);
 			rs->instance_set_custom_aabb(inst, AABB(centre - Vector3(ext, ext, ext), Vector3(ext, ext, ext) * 2));
 			ring.cx = g.cx;
@@ -1673,32 +1730,7 @@ void RegolithBody::push_texture_domains(RID p_inst, TileKey p_key, double p_rho_
 	const int64_t m = int64_t(lay.intervals) << p_key.level();
 	const double s_c = double(2 * (int64_t(p_key.x()) * lay.intervals + lay.intervals / 2) - m) / double(m);
 	const double t_c = double(2 * (int64_t(p_key.y()) * lay.intervals + lay.intervals / 2) - m) / double(m);
-	push_domains(p_inst, s_c, t_c, p_rho_c);
-}
-
-void RegolithBody::push_domains(RID p_inst, double p_s, double p_t, double p_rho_c) {
-	// mors's layer uv scales times 0.5, as its shader uses them
-	static constexpr double SCALES[5] = { 0.5, 0.0225, 0.25, 0.3335, 0.04 };
-	static constexpr double NOISE_PERIOD = 20000.0;
-	RenderingServer *rs = RenderingServer::get_singleton();
-	const double edge = std::numbers::pi / 2.0 * source_.r_ref();
-	const double fx = (p_s + 1.0) * 0.5 * edge, fy = (p_t + 1.0) * 0.5 * edge;
-	auto domain = [](double p_bx, double p_by, double p_scale) {
-		const double dx = p_bx * p_scale + 0.5, dy = p_by * p_scale + 0.5;
-		const double ax = 0.7 * dx, ay = 0.7 * dy;
-		const double px = ax - 0.57735027 * ay, py = 1.15470054 * ay;
-		auto wrap = [](double p_v, double p_n) { return p_v - p_n * std::floor(p_v / p_n); };
-		return Vector4(float(wrap(dx, 1.0)), float(wrap(dy, 1.0)), float(wrap(px, 256.0)), float(wrap(py, 256.0)));
-	};
-	static const StringName names[5] = { "u_dom0", "u_dom1", "u_dom2", "u_dom3", "u_dom4" };
-	for (int k = 0; k < 5; ++k) {
-		rs->instance_geometry_set_shader_parameter(p_inst, names[k], domain(fx, fy, SCALES[k]));
-	}
-	// cliff, projected on vertical faces: (face metre, -height)
-	rs->instance_geometry_set_shader_parameter(p_inst, "u_cliff_u", domain(fx, -p_rho_c, SCALES[1]));
-	rs->instance_geometry_set_shader_parameter(p_inst, "u_cliff_v", domain(fy, -p_rho_c, SCALES[1]));
-	rs->instance_geometry_set_shader_parameter(p_inst, "u_nmod",
-			Vector4(float(std::fmod(fx, NOISE_PERIOD)), float(std::fmod(fy, NOISE_PERIOD)), 0.0f, 0.0f));
+	push_surface_domains(p_inst, source_.r_ref(), s_c, t_c, p_rho_c);
 }
 
 void RegolithBody::_physics_process(double p_delta) {
@@ -1714,12 +1746,12 @@ void RegolithBody::_physics_process(double p_delta) {
 		return;
 	}
 	// Only the body whose frame we are in has ground to touch.
-	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
-	for (auto &entry : patches_) {
-		ps->free_rid(entry.second.body);
-		ps->free_rid(entry.second.shape);
+	for (auto *patches : { &patches_, &volume_patches_ }) {
+		for (auto &entry : *patches) {
+			free_patch(entry.second);
+		}
+		patches->clear();
 	}
-	patches_.clear();
 }
 
 // A body in noclip (every shape disabled) touches nothing.
@@ -1792,6 +1824,7 @@ void RegolithBody::update_collision() {
 			if (clearance > reach) {
 				continue;
 			}
+			need_volume_collision(centre, reach);
 			const regolith::RenderFrame tangent = regolith::RenderFrame::at(centre);
 			const int steps = int(std::ceil(reach / (0.5 * patch_edge)));
 			for (int b = -steps; b <= steps; ++b) {
@@ -1827,14 +1860,14 @@ void RegolithBody::update_collision() {
 			loader_->request(tile, 1000.0f + float(1.0 / (1.0 + nd.dist)));
 		}
 	}
-	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
-	for (auto it = patches_.begin(); it != patches_.end();) {
-		if (it->second.used + PATCH_KEEP_TICKS < physics_tick_) {
-			ps->free_rid(it->second.body);
-			ps->free_rid(it->second.shape);
-			it = patches_.erase(it);
-		} else {
-			++it;
+	for (auto *patches : { &patches_, &volume_patches_ }) {
+		for (auto it = patches->begin(); it != patches->end();) {
+			if (it->second.used + PATCH_KEEP_TICKS >= physics_tick_) {
+				++it;
+				continue;
+			}
+			free_patch(it->second);
+			it = patches->erase(it);
 		}
 	}
 	// Ground only moves through the frame when it is inertial or
@@ -1845,8 +1878,10 @@ void RegolithBody::update_collision() {
 	// One more pass on the tick it stops, to zero their velocity.
 	const bool moving = sys->frame_moving();
 	if (rebuilt || moving || patches_moving_) {
-		for (auto &entry : patches_) {
-			place_patch(entry.second, rebuilt);
+		for (auto *patches : { &patches_, &volume_patches_ }) {
+			for (auto &entry : *patches) {
+				place_patch(entry.second, rebuilt);
+			}
 		}
 	}
 	patches_moving_ = moving;
@@ -1871,33 +1906,51 @@ bool RegolithBody::build_patch(uint64_t p_id, TileKey p_tile, int p_bx, int p_by
 	};
 	const DVec3 origin = pos(i0 + size / 2, j0 + size / 2);
 	const regolith::RenderFrame pf = regolith::RenderFrame::at(origin);
-	std::vector<Vector3> local(size_t(size + 1) * size_t(size + 1));
+	// dug ground stands in for the terrain where it is masked
+	const size_t row = size_t(size + 1);
+	std::vector<Vector3> local(row * row);
+	std::vector<uint8_t> dug(row * row, 0);
 	for (int j = 0; j <= size; ++j) {
 		for (int i = 0; i <= size; ++i) {
-			local[size_t(j * (size + 1) + i)] = regolith::to_v(pf.to_local_point(pos(i0 + i, j0 + j)));
+			const DVec3 p = pos(i0 + i, j0 + j);
+			local[size_t(j) * row + size_t(i)] = regolith::to_v(pf.to_local_point(p));
+			dug[size_t(j) * row + size_t(i)] = volume_ && volume_->edits().masked(p) ? 1 : 0;
 		}
 	}
-	PackedVector3Array faces;
-	faces.resize(int64_t(size) * size * 6);
-	Vector3 *w = faces.ptrw();
-	auto at = [&](int p_i, int p_j) { return local[size_t(p_j * (size + 1) + p_i)]; };
-	int64_t k = 0;
+	std::vector<Vector3> faces;
+	faces.reserve(size_t(size) * size_t(size) * 6);
+	auto triangle = [&](size_t p_a, size_t p_b, size_t p_c) {
+		if (dug[p_a] && dug[p_b] && dug[p_c]) {
+			return;
+		}
+		faces.insert(faces.end(), { local[p_a], local[p_b], local[p_c] });
+	};
 	for (int j = 0; j < size; ++j) {
 		for (int i = 0; i < size; ++i) {
-			const Vector3 a = at(i, j), b = at(i + 1, j), c = at(i + 1, j + 1), d = at(i, j + 1);
-			w[k++] = a;
-			w[k++] = c;
-			w[k++] = b;
-			w[k++] = a;
-			w[k++] = d;
-			w[k++] = c;
+			const size_t a = size_t(j) * row + size_t(i), b = a + 1, c = a + row + 1, d = a + row;
+			triangle(a, c, b);
+			triangle(a, d, c);
 		}
 	}
-	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	PackedVector3Array packed;
+	packed.resize(int64_t(faces.size()));
+	std::copy(faces.begin(), faces.end(), packed.ptrw());
+	Patch p = make_patch(packed, origin);
+	p.used = physics_tick_;
+	patches_[p_id] = p;
+	return true;
+}
+
+RegolithBody::Patch RegolithBody::make_patch(const PackedVector3Array &p_faces, const DVec3 &p_origin) {
 	Patch p;
+	p.origin = p_origin;
+	if (p_faces.is_empty()) {
+		return p; // no ground to touch: kept only so it is not rebuilt
+	}
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
 	p.shape = ps->concave_polygon_shape_create();
 	Dictionary data;
-	data["faces"] = faces;
+	data["faces"] = p_faces;
 	data["backface_collision"] = true;
 	ps->shape_set_data(p.shape, data);
 	p.body = ps->body_create();
@@ -1905,15 +1958,92 @@ bool RegolithBody::build_patch(uint64_t p_id, TileKey p_tile, int p_bx, int p_by
 	// contacts must see that velocity.
 	ps->body_set_mode(p.body, PhysicsServer3D::BODY_MODE_KINEMATIC);
 	ps->body_add_shape(p.body, p.shape);
-	p.origin = origin;
-	p.used = physics_tick_;
 	place_patch(p, true);
 	ps->body_set_space(p.body, get_world_3d()->get_space());
-	patches_[p_id] = p;
-	return true;
+	return p;
+}
+
+void RegolithBody::free_patch(Patch &r_patch) {
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	if (!ps || !r_patch.body.is_valid()) {
+		return;
+	}
+	ps->free_rid(r_patch.body);
+	ps->free_rid(r_patch.shape);
+	r_patch.body = RID();
+	r_patch.shape = RID();
+}
+
+void RegolithBody::need_volume_collision(const DVec3 &p_centre, double p_reach) {
+	if (!volume_ || volume_->edits().edited_chunks().empty()) {
+		return;
+	}
+	const regolith::ChunkCoord lo = regolith::ChunkCoord::of(p_centre - DVec3(1, 1, 1) * p_reach);
+	const regolith::ChunkCoord hi = regolith::ChunkCoord::of(p_centre + DVec3(1, 1, 1) * p_reach);
+	for (int64_t z = lo.z; z <= hi.z; ++z) {
+		for (int64_t y = lo.y; y <= hi.y; ++y) {
+			for (int64_t x = lo.x; x <= hi.x; ++x) {
+				const regolith::ChunkCoord c{ x, y, z };
+				if (!volume_->edits().edited(c)) {
+					continue;
+				}
+				auto it = volume_patches_.find(c.key());
+				if (it == volume_patches_.end()) {
+					it = volume_patches_.emplace(c.key(), make_patch(volume_->collision_faces(c), c.origin())).first;
+				}
+				it->second.used = physics_tick_;
+			}
+		}
+	}
+}
+
+// Chunks whose surface moved get new collision; newly edited ones too,
+// and the terrain patches round them lose the ground they cover.
+void RegolithBody::refresh_collision(const regolith::VolumeChange &p_change) {
+	std::unordered_set<uint64_t> added;
+	for (const regolith::ChunkCoord &c : p_change.added) {
+		added.insert(c.key());
+	}
+	for (const regolith::ChunkCoord &c : p_change.remeshed) {
+		auto it = volume_patches_.find(c.key());
+		if (it == volume_patches_.end() && !added.count(c.key())) {
+			continue;
+		}
+		if (it == volume_patches_.end()) {
+			it = volume_patches_.emplace(c.key(), Patch()).first;
+		}
+		free_patch(it->second);
+		it->second = make_patch(volume_->collision_faces(c), c.origin());
+		it->second.used = physics_tick_;
+	}
+	const int patch_level = collision_level_ + PATCH_SPLIT_LEVELS;
+	const int mask = (1 << PATCH_SPLIT_LEVELS) - 1;
+	std::unordered_set<uint64_t> terrain;
+	for (const regolith::ChunkCoord &c : p_change.added) {
+		// the mask reaches a voxel past the chunk
+		for (int k = 0; k < 8; ++k) {
+			const DVec3 corner = c.origin() + DVec3(k & 1, (k >> 1) & 1, (k >> 2) & 1) * (regolith::CHUNK_M + 2.0 * regolith::VOXEL_M) -
+					DVec3(1, 1, 1) * regolith::VOXEL_M;
+			terrain.insert(key_at(regolith::dir_to_face(regolith::normalize(corner)), patch_level).bits);
+		}
+	}
+	for (uint64_t bits : terrain) {
+		const auto it = patches_.find(bits);
+		if (it == patches_.end()) {
+			continue;
+		}
+		free_patch(it->second);
+		patches_.erase(it);
+		const TileKey patch{ bits };
+		const TileKey tile = TileKey::make(patch.face(), collision_level_, patch.x() >> PATCH_SPLIT_LEVELS, patch.y() >> PATCH_SPLIT_LEVELS);
+		build_patch(bits, tile, int(patch.x()) & mask, int(patch.y()) & mask);
+	}
 }
 
 void RegolithBody::place_patch(Patch &r_patch, bool p_teleport) const {
+	if (!r_patch.body.is_valid()) {
+		return; // nothing to touch there (make_patch)
+	}
 	RegolithSystem *sys = system();
 	const regolith::RenderFrame f = sys->frame_for(this);
 	const regolith::RenderFrame pf = regolith::RenderFrame::at(r_patch.origin);
@@ -1954,6 +2084,119 @@ bool RegolithBody::is_collision_ready_at(const Vector3 &p_pos) const {
 	return patches_.count(key_at(fc, collision_level_ + PATCH_SPLIT_LEVELS).bits) != 0;
 }
 
+double RegolithBody::ground_clearance(const DVec3 &p_point) {
+	const DVec3 up = regolith::normalize(p_point);
+	if (volume_) {
+		const double dug = volume_->edits().clearance(p_point, up, volume_->ground().surface);
+		if (!std::isnan(dug)) {
+			return dug;
+		}
+	}
+	return regolith::length(p_point) - surface_radius(up, false);
+}
+
+regolith::VolumeEdit RegolithBody::volume_edit_from(int p_kind, const Vector3 &p_position, double p_radius,
+		const Vector3 &p_normal, double p_strength) const {
+	regolith::VolumeEdit e;
+	e.radius = -1.0; // refused unless everything below holds
+	RegolithSystem *sys = system();
+	if (!sys || p_kind < 0 || p_kind > int(regolith::VolumeEditKind::PLANE)) {
+		return e;
+	}
+	const regolith::RenderFrame f = sys->frame_for(this);
+	e.kind = regolith::VolumeEditKind(p_kind);
+	e.centre = regolith::to_body_point(f, regolith::to_d(p_position));
+	e.radius = p_radius;
+	e.strength = p_strength;
+	if (e.kind == regolith::VolumeEditKind::PLANE) {
+		const DVec3 n = regolith::to_body_vec(f, regolith::to_d(p_normal));
+		const double len = regolith::length(n);
+		e.normal = len > 0.0 ? n / len : n;
+	}
+	return e;
+}
+
+bool RegolithBody::add_volume_edit(int p_kind, const Vector3 &p_position, double p_radius, const Vector3 &p_normal,
+		double p_strength) {
+	if (!ensure_open() || !volume_) {
+		return false;
+	}
+	regolith::VolumeChange changed;
+	if (!volume_->add(volume_edit_from(p_kind, p_position, p_radius, p_normal, p_strength), changed)) {
+		WARN_PRINT_ONCE("RegolithBody: add_volume_edit refused an edit: kind 0-2, a radius up to 64 m, a normal for a plane");
+		return false;
+	}
+	refresh_collision(changed);
+	return true;
+}
+
+double RegolithBody::volume_change(int p_kind, const Vector3 &p_position, double p_radius, const Vector3 &p_normal,
+		double p_strength) {
+	if (!ensure_open() || !volume_) {
+		return 0.0;
+	}
+	return volume_->edits().change(volume_edit_from(p_kind, p_position, p_radius, p_normal, p_strength),
+			volume_->ground().surface);
+}
+
+PackedFloat64Array RegolithBody::get_volume_edits() const {
+	PackedFloat64Array out;
+	if (!volume_) {
+		return out;
+	}
+	for (const regolith::VolumeEdit &e : volume_->edits().edits()) {
+		for (double v : { double(e.kind), e.centre.x, e.centre.y, e.centre.z, e.radius, e.normal.x, e.normal.y, e.normal.z,
+					 e.strength }) {
+			out.push_back(v);
+		}
+	}
+	return out;
+}
+
+// Replaces every edit; refused whole when any is bad. The collision
+// round them is rebuilt over the next ticks, as on arrival.
+bool RegolithBody::set_volume_edits(const PackedFloat64Array &p_edits) {
+	if (!ensure_open() || !volume_ || p_edits.size() % EDIT_FIELDS != 0) {
+		ERR_PRINT_ONCE("RegolithBody: set_volume_edits takes 9 numbers per edit, as get_volume_edits gives them");
+		return false;
+	}
+	std::vector<regolith::VolumeEdit> edits;
+	for (int64_t i = 0; i < p_edits.size(); i += EDIT_FIELDS) {
+		const double *v = p_edits.ptr() + i;
+		regolith::VolumeEdit e;
+		const bool kind_ok = v[0] >= 0.0 && v[0] <= double(regolith::VolumeEditKind::PLANE) && v[0] == std::floor(v[0]);
+		e.kind = regolith::VolumeEditKind(kind_ok ? int(v[0]) : 0);
+		e.centre = DVec3(v[1], v[2], v[3]);
+		e.radius = kind_ok ? v[4] : -1.0;
+		e.normal = DVec3(v[5], v[6], v[7]);
+		e.strength = v[8];
+		if (!regolith::valid_edit(e)) {
+			ERR_PRINT_ONCE("RegolithBody: set_volume_edits was given a bad edit; nothing changed");
+			return false;
+		}
+		edits.push_back(e);
+	}
+	clear_volume_edits();
+	regolith::VolumeChange changed;
+	for (const regolith::VolumeEdit &e : edits) {
+		volume_->add(e, changed);
+	}
+	return true;
+}
+
+void RegolithBody::clear_volume_edits() {
+	if (!volume_) {
+		return;
+	}
+	volume_->clear();
+	for (auto *patches : { &patches_, &volume_patches_ }) {
+		for (auto &entry : *patches) {
+			free_patch(entry.second);
+		}
+		patches->clear();
+	}
+}
+
 Color RegolithBody::get_geology(double p_lat_deg, double p_lon_deg) const {
 	uint8_t g[4] = { 0, 0, 0, 0 };
 	if (synth_) {
@@ -1965,6 +2208,9 @@ Color RegolithBody::get_geology(double p_lat_deg, double p_lon_deg) const {
 
 Dictionary RegolithBody::get_stats() const {
 	Dictionary d;
+	d["volume_edits"] = volume_ ? int64_t(volume_->edits().edits().size()) : int64_t(0);
+	d["volume_chunks_drawn"] = volume_ ? volume_->drawn_count() : 0;
+	d["volume_collision_chunks"] = int64_t(volume_patches_.size());
 	// how far the drawn terrain is from where it belongs now: the
 	// push frame placed into the render frame as of this call
 	RegolithSystem *sys = system();
@@ -2030,6 +2276,10 @@ void RegolithBody::_exit_tree() {
 void RegolithBody::free_render_resources() {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	// before the terrain's material, which it hands its mask
+	if (volume_) {
+		volume_->free_render();
+	}
 	if (rs) {
 		for (auto &entry : drawn_) {
 			rs->free_rid(entry.second.instance);
@@ -2056,13 +2306,12 @@ void RegolithBody::free_render_resources() {
 			}
 		}
 	}
-	if (ps) {
-		for (auto &entry : patches_) {
-			ps->free_rid(entry.second.body);
-			ps->free_rid(entry.second.shape);
+	for (auto *patches : { &patches_, &volume_patches_ }) {
+		for (auto &entry : *patches) {
+			free_patch(entry.second);
 		}
+		patches->clear();
 	}
-	patches_.clear();
 	pages_.clear();
 	lru_.clear();
 	page_bounds_.clear();

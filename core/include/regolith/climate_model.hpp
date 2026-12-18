@@ -179,6 +179,39 @@ struct ClimateModel {
 	LevelWeights high_levels = { 0, 0, 0, 0, 0, 0, 0.6, 0.4 };
 	LevelWeights patch_levels = { 0, 0, 0, 0, 0.3, 0.7, 0, 0 };
 	LevelWeights basin_levels = { 0.3, 0.3, 0.15, 0.1, 0.15, 0, 0, 0 };
+
+	// Wet weather: none on Mars, so every part below is off by default.
+	// The ground's mean warmed by the air's greenhouse (K)
+	double greenhouse_k = 0.0;
+	// cyclones: low-pressure spirals with a trailing front, seeded per
+	// sol, drifting east in their hemisphere's westerlies
+	int cyclones_per_sol = 0;
+	double cyclone_lat_deg = 45.0; // where they form, either hemisphere
+	double cyclone_lat_spread_deg = 15.0;
+	double cyclone_radius_m = 800e3;
+	double cyclone_life_sols = 4.0;
+	double cyclone_drift_ms = 10.0;
+	double cyclone_swirl_ms = 15.0;
+	double cyclone_tau = 0.0; // the thickest of its cloud
+	double cyclone_front_m = 120e3; // the front's half width
+	LevelWeights cyclone_levels = { 0.15, 0.25, 0.25, 0.2, 0.15, 0, 0, 0 };
+	// convection: afternoon towers in cells over warm, wet ground
+	double convection_tau = 0.0;
+	double convection_min_air_k = 285.0; // the air must be this warm
+	double convection_cell_m = 60e3;
+	LevelWeights convection_levels = { 0.1, 0.2, 0.25, 0.25, 0.2, 0, 0, 0 };
+	// a deck of low cloud over low ground (seas, basins), all day
+	double deck_tau = 0.0;
+	double deck_top_m = 0.0; // none above this height
+	double deck_full_m = -2000.0; // full under this
+	LevelWeights deck_levels = { 0.7, 0.3, 0, 0, 0, 0, 0, 0 };
+	// precipitation from the cyclones' and towers' cloud past rain_tau
+	double rain_tau = 0.0; // 0: none
+	double rain_mm_h_per_tau = 0.5;
+	double snow_below_k = 273.15; // falls as snow in air colder than this
+	// lightning from the towers past lightning_tau (flashes per km2 per hour per tau)
+	double lightning_tau = 0.0; // 0: none
+	double lightning_per_tau = 0.0;
 };
 
 } // namespace regolith

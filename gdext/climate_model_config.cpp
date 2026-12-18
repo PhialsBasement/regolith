@@ -163,6 +163,26 @@ const NumberKey NUMBER_KEYS[] = {
 	{ "fog_full_m", &ClimateModel::fog_full_m, -ANY, ANY },
 	{ "high_tau", &ClimateModel::high_tau, 0.0, ANY },
 	{ "patch_tau", &ClimateModel::patch_tau, 0.0, ANY },
+	{ "greenhouse_k", &ClimateModel::greenhouse_k, -ANY, ANY },
+	{ "cyclone_lat_deg", &ClimateModel::cyclone_lat_deg, 0.0, 90.0 },
+	{ "cyclone_lat_spread_deg", &ClimateModel::cyclone_lat_spread_deg, 0.0, 90.0 },
+	{ "cyclone_radius_m", &ClimateModel::cyclone_radius_m, POSITIVE, ANY },
+	{ "cyclone_life_sols", &ClimateModel::cyclone_life_sols, POSITIVE, 1000.0 },
+	{ "cyclone_drift_ms", &ClimateModel::cyclone_drift_ms, -ANY, ANY },
+	{ "cyclone_swirl_ms", &ClimateModel::cyclone_swirl_ms, -ANY, ANY },
+	{ "cyclone_tau", &ClimateModel::cyclone_tau, 0.0, ANY },
+	{ "cyclone_front_m", &ClimateModel::cyclone_front_m, POSITIVE, ANY },
+	{ "convection_tau", &ClimateModel::convection_tau, 0.0, ANY },
+	{ "convection_min_air_k", &ClimateModel::convection_min_air_k, 0.0, ANY },
+	{ "convection_cell_m", &ClimateModel::convection_cell_m, POSITIVE, ANY },
+	{ "deck_tau", &ClimateModel::deck_tau, 0.0, ANY },
+	{ "deck_top_m", &ClimateModel::deck_top_m, -ANY, ANY },
+	{ "deck_full_m", &ClimateModel::deck_full_m, -ANY, ANY },
+	{ "rain_tau", &ClimateModel::rain_tau, 0.0, ANY },
+	{ "rain_mm_h_per_tau", &ClimateModel::rain_mm_h_per_tau, 0.0, ANY },
+	{ "snow_below_k", &ClimateModel::snow_below_k, 0.0, ANY },
+	{ "lightning_tau", &ClimateModel::lightning_tau, 0.0, ANY },
+	{ "lightning_per_tau", &ClimateModel::lightning_per_tau, 0.0, ANY },
 };
 
 struct BodyKey {
@@ -202,7 +222,7 @@ const LapseKey LAPSE_KEYS[] = {
 };
 
 // Keys read by their own functions below.
-const char *const OTHER_KEYS[] = { "gw", "gh", "storms_per_sol", "storm_life_max_sols", "storm_season_south",
+const char *const OTHER_KEYS[] = { "gw", "gh", "storms_per_sol", "storm_life_max_sols", "cyclones_per_sol", "storm_season_south",
 	"storm_season_north", "storm_season_default", "belt_season", "cap_north", "cap_south", "storm_sites", "peaks",
 	"basins", "level_edges_m", "vapour_column_pr_um" };
 
@@ -219,6 +239,9 @@ const WeightKey WEIGHT_KEYS[] = {
 	{ "high_levels", &ClimateModel::high_levels },
 	{ "patch_levels", &ClimateModel::patch_levels },
 	{ "basin_levels", &ClimateModel::basin_levels },
+	{ "cyclone_levels", &ClimateModel::cyclone_levels },
+	{ "convection_levels", &ClimateModel::convection_levels },
+	{ "deck_levels", &ClimateModel::deck_levels },
 };
 
 // p_d's p_key into r_v if it is a number in [p_min, p_max]; else said.
@@ -402,8 +425,9 @@ void read_tables(const Dictionary &p_d, ClimateModel &r_m) {
 }
 
 // Pairs that must stay in order whatever was set one by one.
-void check_pairs(ClimateModel &r_m) {
-	const ClimateModel mars;
+// A pair that does not fit goes back to p_base's.
+void check_pairs(ClimateModel &r_m, const ClimateModel &p_base) {
+	const ClimateModel &mars = p_base;
 	if (!(r_m.ground_max_k > r_m.ground_min_k)) {
 		refuse("ground_min_k and ground_max_k", "are not min below max");
 		r_m.ground_min_k = mars.ground_min_k;
@@ -424,12 +448,17 @@ void check_pairs(ClimateModel &r_m) {
 		r_m.fog_top_m = mars.fog_top_m;
 		r_m.fog_full_m = mars.fog_full_m;
 	}
+	if (r_m.deck_top_m == r_m.deck_full_m) {
+		refuse("deck_top_m and deck_full_m", "are the same height");
+		r_m.deck_top_m = mars.deck_top_m;
+		r_m.deck_full_m = mars.deck_full_m;
+	}
 }
 
 } // namespace
 
-regolith::ClimateConfig godot::climate_config_from(const Dictionary &p_config) {
-	ClimateConfig c;
+regolith::ClimateConfig godot::climate_config_from(const Dictionary &p_config, const regolith::ClimateConfig &p_base) {
+	ClimateConfig c = p_base;
 	ClimateModel &m = c.model;
 	report_unknown(p_config);
 	read_numbers(p_config, c);
@@ -437,6 +466,7 @@ regolith::ClimateConfig godot::climate_config_from(const Dictionary &p_config) {
 	read_integer(p_config, "gh", GRID_H_MIN, GRID_H_MAX, c.gh);
 	read_integer(p_config, "storms_per_sol", 0, STORMS_PER_SOL_MAX, m.storms_per_sol);
 	read_integer(p_config, "storm_life_max_sols", 1, STORM_LIFE_SOLS_MAX, m.storm_life_max_sols);
+	read_integer(p_config, "cyclones_per_sol", 0, STORMS_PER_SOL_MAX, m.cyclones_per_sol);
 	read_window(p_config, "storm_season_south", m.storm_season_south);
 	read_window(p_config, "storm_season_north", m.storm_season_north);
 	read_ramp(p_config, "storm_season_default", m.storm_season_default);
@@ -445,6 +475,6 @@ regolith::ClimateConfig godot::climate_config_from(const Dictionary &p_config) {
 	read_caps(p_config, "cap_south", m.cap_south);
 	read_places(p_config, m);
 	read_tables(p_config, m);
-	check_pairs(m);
+	check_pairs(m, p_base.model);
 	return c;
 }

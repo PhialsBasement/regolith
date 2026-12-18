@@ -17,6 +17,8 @@
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/shader.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
+#include <godot_cpp/variant/packed_float64_array.hpp>
+#include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/rid.hpp>
 #include <godot_cpp/variant/string.hpp>
 #include <godot_cpp/variant/vector4.hpp>
@@ -29,6 +31,8 @@
 #include "regolith/select.hpp"
 #include "regolith/synth.hpp"
 #include "regolith/tile_loader.hpp"
+#include "regolith/volume_edits.hpp"
+#include "regolith_volume.hpp"
 
 namespace godot {
 
@@ -88,6 +92,12 @@ public:
 	// at p_dir, 0..1, from the finest horizon page a worker has made
 	// there (levels 0-3 always have one); NaN before the pack opens.
 	double sun_visibility(const regolith::DVec3 &p_dir, const regolith::DVec3 &p_sun);
+	// The same at body-fixed point p_point, which rock over it (dug ground,
+	// or the ground over a buried point) shades fully.
+	double sun_visibility_at(const regolith::DVec3 &p_point, const regolith::DVec3 &p_sun);
+	// VolumeEdits::first_solid on this body's ground, body points; NaN
+	// before the ground is open
+	double first_solid(const regolith::DVec3 &p_from, const regolith::DVec3 &p_to) const;
 	// Areoid (datum) radius under a direction.
 	double datum_radius(const regolith::DVec3 &p_dir) const;
 	// the lowest ground anywhere on the body (m from its centre),
@@ -147,6 +157,20 @@ public:
 	// g bedrock patch (both noise remapped to 0..1), b ice, a dark
 	Color get_geology(double p_lat_deg, double p_lon_deg) const;
 	bool is_collision_ready_at(const Vector3 &p_pos) const;
+	// Metres from body-fixed p_point down to the ground: inside the dug
+	// ground the floor under it (negative in rock), else the surface.
+	double ground_clearance(const regolith::DVec3 &p_point);
+
+	// Dug ground (regolith/volume_edits.hpp). Scripts give a position and
+	// normal in render space; kind 0 dig, 1 fill, 2 plane.
+	bool add_volume_edit(int p_kind, const Vector3 &p_position, double p_radius, const Vector3 &p_normal, double p_strength);
+	// the solid m^3 that edit would add, negative when it digs
+	double volume_change(int p_kind, const Vector3 &p_position, double p_radius, const Vector3 &p_normal, double p_strength);
+	// Every edit, body-fixed, EDIT_FIELDS doubles each: kind, centre xyz,
+	// radius, normal xyz, strength. set_volume_edits takes the same back.
+	PackedFloat64Array get_volume_edits() const;
+	bool set_volume_edits(const PackedFloat64Array &p_edits);
+	void clear_volume_edits();
 
 protected:
 	static void _bind_methods();
@@ -250,10 +274,16 @@ private:
 	void touch_page(uint64_t p_bits);
 	void update_page_table(const regolith::DVec3 &p_cam_dir);
 	void push_texture_domains(RID p_inst, regolith::TileKey p_key, double p_rho_c);
-	// p_s, p_t: the linear face parameters of the domain origin
-	void push_domains(RID p_inst, double p_s, double p_t, double p_rho_c);
 	void update_collision();
 	bool build_patch(uint64_t p_id, regolith::TileKey p_tile, int p_bx, int p_by);
+	Patch make_patch(const PackedVector3Array &p_faces, const regolith::DVec3 &p_origin);
+	void free_patch(Patch &r_patch);
+	// collision for the edited chunks round p_centre (body-fixed)
+	void need_volume_collision(const regolith::DVec3 &p_centre, double p_reach);
+	// after an edit: the ground it changed gets new collision now
+	void refresh_collision(const regolith::VolumeChange &p_change);
+	regolith::VolumeEdit volume_edit_from(int p_kind, const Vector3 &p_position, double p_radius, const Vector3 &p_normal,
+			double p_strength) const;
 	void place_patch(Patch &r_patch, bool p_teleport) const;
 	void free_render_resources();
 	void make_loader();
@@ -347,6 +377,8 @@ private:
 	uint64_t xform_id_ = 0;
 
 	std::unordered_map<uint64_t, Patch> patches_;
+	std::unique_ptr<RegolithVolume> volume_;
+	std::unordered_map<uint64_t, Patch> volume_patches_; // by chunk key
 	uint64_t physics_tick_ = 0;
 	uint64_t patch_rebuild_ = 0;
 	bool patches_moving_ = false;

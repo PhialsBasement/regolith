@@ -26,6 +26,7 @@
 
 #include "climate_model_config.hpp"
 #include "convert.hpp"
+#include "regolith/climate_presets.hpp"
 #include "regolith/ephemeris.hpp"
 #include "regolith_atmosphere.hpp"
 #include "regolith_body.hpp"
@@ -42,6 +43,8 @@ constexpr double PI = std::numbers::pi;
 constexpr double DEG = PI / 180.0;
 constexpr int TOPO_LEVEL = 1; // ~40 km samples for 2 deg cells
 constexpr int REFRESH_MS = 250;
+// cloud thinner than this (an ice haze) barely dims the direct sun
+constexpr double THIN_CLOUD_TAU = 1.0;
 
 PackedByteArray bytes_of(const std::vector<uint8_t> &p_v) {
 	PackedByteArray a;
@@ -65,6 +68,12 @@ void RegolithWeather::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_climatology_path"), &RegolithWeather::get_climatology_path);
 	ClassDB::bind_method(D_METHOD("set_config", "config"), &RegolithWeather::set_config);
 	ClassDB::bind_method(D_METHOD("get_config"), &RegolithWeather::get_config);
+	ClassDB::bind_method(D_METHOD("set_preset", "preset"), &RegolithWeather::set_preset);
+	ClassDB::bind_method(D_METHOD("get_preset"), &RegolithWeather::get_preset);
+	ClassDB::bind_method(D_METHOD("get_precipitation", "position"), &RegolithWeather::get_precipitation);
+	ClassDB::bind_method(D_METHOD("get_lightning", "position"), &RegolithWeather::get_lightning);
+	ClassDB::bind_method(D_METHOD("get_cloud_cover", "position"), &RegolithWeather::get_cloud_cover);
+	ClassDB::bind_method(D_METHOD("get_ground_wetness", "position"), &RegolithWeather::get_ground_wetness);
 	ClassDB::bind_method(D_METHOD("get_tau", "position"), &RegolithWeather::get_tau);
 	ClassDB::bind_method(D_METHOD("get_wind", "position"), &RegolithWeather::get_wind);
 	ClassDB::bind_method(D_METHOD("get_wind_local", "position"), &RegolithWeather::get_wind_local);
@@ -76,6 +85,7 @@ void RegolithWeather::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ground_temperature", "position"), &RegolithWeather::get_ground_temperature);
 	ClassDB::bind_method(D_METHOD("get_frost", "position"), &RegolithWeather::get_frost);
 	ClassDB::bind_method(D_METHOD("get_cloud", "position"), &RegolithWeather::get_cloud);
+	ClassDB::bind_method(D_METHOD("get_cloud_extinction", "position"), &RegolithWeather::get_cloud_extinction);
 	ClassDB::bind_method(D_METHOD("get_vapor", "position"), &RegolithWeather::get_vapor);
 	ClassDB::bind_method(D_METHOD("get_cloud_layers", "position"), &RegolithWeather::get_cloud_layers);
 	ClassDB::bind_method(D_METHOD("get_sun_direction"), &RegolithWeather::get_sun_direction);
@@ -90,6 +100,8 @@ void RegolithWeather::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "albedo_map_path", PROPERTY_HINT_FILE), "set_albedo_map_path", "get_albedo_map_path");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "climatology_path", PROPERTY_HINT_FILE), "set_climatology_path",
 			"get_climatology_path");
+	// the preset before the config: the config changes it
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "preset", PROPERTY_HINT_ENUM, "Mars,Wet"), "set_preset", "get_preset");
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "config"), "set_config", "get_config");
 }
 
@@ -99,6 +111,11 @@ RegolithWeather::~RegolithWeather() {
 	if (thread_.joinable()) {
 		thread_.join();
 	}
+}
+
+// Found by what flies: the weather of the body it is at.
+void RegolithWeather::_enter_tree() {
+	add_to_group("regolith_weather");
 }
 
 void RegolithWeather::_exit_tree() {
@@ -120,13 +137,17 @@ RegolithBody *RegolithWeather::body() const {
 // Main-thread setup: the albedo proxy and climatology are read
 // here; the terrain grid is sampled on the worker.
 void RegolithWeather::start() {
-	regolith::ClimateConfig c = parsed_;
-	if (const RegolithBody *b = body()) {
-		// its seasons and hours: the body's own path and spin
-		c.orbit = b->orbit_elements();
-		c.rotation = b->rotation();
+	if (RegolithBody *b = body()) {
+		// its seasons, hours and size: the body's own; the config may
+		// still say otherwise
+		regolith::ClimateConfig fitted;
+		regolith::climate_preset(preset_.utf8().get_data(), fitted);
+		fitted.orbit = b->orbit_elements();
+		fitted.rotation = b->rotation();
+		regolith::fit_climate_to_body(fitted, b->r_ref(), b->get_gm());
+		parsed_ = climate_config_from(config_, fitted);
 	}
-	climate_ = std::make_unique<Climate>(c);
+	climate_ = std::make_unique<Climate>(parsed_);
 	const int gw = climate_->GW, gh = climate_->GH;
 	if (!albedo_map_path_.is_empty()) {
 		Ref<Texture2D> tex = ResourceLoader::get_singleton()->load(albedo_map_path_);
@@ -166,6 +187,7 @@ void RegolithWeather::start() {
 	}
 	global_tex_ = ImageTexture::create_from_image(Image::create_empty(gw, gh, false, Image::FORMAT_RGBA8));
 	surface_tex_ = ImageTexture::create_from_image(Image::create_empty(gw, gh, false, Image::FORMAT_RGBA8));
+	wet_tex_ = ImageTexture::create_from_image(Image::create_empty(gw, gh, false, Image::FORMAT_R8));
 	body_ptr_ = body(); // the worker may not look nodes up
 	started_ = true;
 	thread_ = std::thread([this] { run(); });
@@ -180,6 +202,8 @@ void RegolithWeather::run() {
 	std::vector<float> topo;
 	body_ptr_->height_grid(c.GW, c.GH, TOPO_LEVEL, topo);
 	c.create(topo.data(), lum_.empty() ? nullptr : lum_.data(), clim_);
+	regolith::GroundWetness wetness;
+	std::vector<float> rain(size_t(c.N));
 	double last = -1e300;
 	while (!exit_) {
 		double now;
@@ -199,10 +223,15 @@ void RegolithWeather::run() {
 		if (now == last && dust.empty()) {
 			continue;
 		}
-		last = now;
 		const auto t0 = std::chrono::steady_clock::now();
+		const double since = now - last;
+		last = now;
 		c.update(now);
-		publish(c);
+		for (size_t k = 0; k < rain.size(); ++k) {
+			rain[k] = c.precip[k] * (1.0f - c.snow[k]);
+		}
+		wetness.step(rain, since);
+		publish(c, wetness);
 		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 		{
 			std::lock_guard<std::mutex> guard(mutex_);
@@ -214,7 +243,7 @@ void RegolithWeather::run() {
 	}
 }
 
-void RegolithWeather::publish(const Climate &p_c) {
+void RegolithWeather::publish(const Climate &p_c, const regolith::GroundWetness &p_wet) {
 	Published p;
 	const size_t n = size_t(p_c.N);
 	p.dust = p_c.dust;
@@ -240,11 +269,21 @@ void RegolithWeather::publish(const Climate &p_c) {
 	p.p = p_c.ps;
 	p.co2 = p_c.co2;
 	p.frost = p_c.frost;
+	p.precip = p_c.precip;
+	p.snow = p_c.snow;
+	p.lightning = p_c.lightning;
+	p.wet = p_wet.wet();
 	p_c.pack_global(p.global);
 	p_c.pack_surface(p.surface);
 	p.tau_levels.resize(size_t(Climate::NL) * n);
+	p.densest.assign(n, 0.0f);
+	const auto &edges = parsed_.model.level_edges_m;
 	for (int l = 0; l < Climate::NL; ++l) {
 		std::memcpy(p.tau_levels.data() + size_t(l) * n, p_c.tau[size_t(l)].data(), n * sizeof(float));
+		const float depth_m = float(edges[size_t(l) + 1] - edges[size_t(l)]);
+		for (size_t k = 0; k < n; ++k) {
+			p.densest[k] = std::max(p.densest[k], p_c.tau[size_t(l)][k] / depth_m);
+		}
 	}
 	p.ls = p_c.ls;
 	p.fresh = true;
@@ -371,7 +410,23 @@ double RegolithWeather::height_over_ground(const Vector3 &p_pos) const {
 
 void RegolithWeather::set_config(const Dictionary &p_v) {
 	config_ = p_v;
-	parsed_ = climate_config_from(p_v);
+	parse();
+}
+
+void RegolithWeather::set_preset(const String &p_v) {
+	regolith::ClimateConfig probe;
+	if (!regolith::climate_preset(p_v.utf8().get_data(), probe)) {
+		WARN_PRINT("RegolithWeather: no climate preset " + p_v + "; keeping " + preset_);
+		return;
+	}
+	preset_ = p_v;
+	parse();
+}
+
+void RegolithWeather::parse() {
+	regolith::ClimateConfig base;
+	regolith::climate_preset(preset_.utf8().get_data(), base);
+	parsed_ = climate_config_from(config_, base);
 }
 
 // The air at the ground under p_pos (K).
@@ -403,6 +458,34 @@ Vector2 RegolithWeather::get_frost(const Vector3 &p_pos) const {
 	std::lock_guard<std::mutex> guard(mutex_);
 	const double c = pub_at(pub_.co2, p_pos), w = pub_at(pub_.frost, p_pos);
 	return std::isnan(c) ? Vector2() : Vector2(real_t(c), real_t(w));
+}
+
+Vector2 RegolithWeather::get_precipitation(const Vector3 &p_pos) const {
+	std::lock_guard<std::mutex> guard(mutex_);
+	const double rate = pub_at(pub_.precip, p_pos), snow = pub_at(pub_.snow, p_pos);
+	return std::isnan(rate) ? Vector2() : Vector2(real_t(rate), real_t(std::isnan(snow) ? 0.0 : snow));
+}
+
+double RegolithWeather::get_lightning(const Vector3 &p_pos) const {
+	std::lock_guard<std::mutex> guard(mutex_);
+	const double f = pub_at(pub_.lightning, p_pos);
+	return std::isnan(f) ? 0.0 : f;
+}
+
+double RegolithWeather::get_ground_wetness(const Vector3 &p_pos) const {
+	std::lock_guard<std::mutex> guard(mutex_);
+	const double w = pub_at(pub_.wet, p_pos);
+	return std::isnan(w) ? 0.0 : w;
+}
+
+double RegolithWeather::get_cloud_cover(const Vector3 &p_pos) const {
+	return 1.0 - std::exp(-get_cloud(p_pos));
+}
+
+double RegolithWeather::get_cloud_extinction(const Vector3 &p_pos) const {
+	std::lock_guard<std::mutex> guard(mutex_);
+	const double e = pub_at(pub_.densest, p_pos);
+	return std::isnan(e) ? 0.0 : e;
 }
 
 double RegolithWeather::get_cloud(const Vector3 &p_pos) const {
@@ -467,6 +550,17 @@ void RegolithWeather::upload_maps() {
 	const int gw = climate_->GW, gh = climate_->GH;
 	global_tex_->update(Image::create_from_data(gw, gh, false, Image::FORMAT_RGBA8, bytes_of(pub_.global)));
 	surface_tex_->update(Image::create_from_data(gw, gh, false, Image::FORMAT_RGBA8, bytes_of(pub_.surface)));
+	std::vector<uint8_t> wet(pub_.wet.size());
+	for (size_t k = 0; k < wet.size(); ++k) {
+		wet[k] = uint8_t(std::lround(std::clamp(pub_.wet[k], 0.0f, 1.0f) * 255.0f));
+	}
+	wet_tex_->update(Image::create_from_data(gw, gh, false, Image::FORMAT_R8, bytes_of(wet)));
+	if (body_ptr_ && !wet_shown_) {
+		// the ground shaders darken and gloss where it is wet
+		body_ptr_->set_material_param("wetness_map", wet_tex_);
+		body_ptr_->set_material_param("wetness_on", true);
+		wet_shown_ = true;
+	}
 	pub_.fresh = false;
 }
 
@@ -498,8 +592,12 @@ void RegolithWeather::_process(double p_delta) {
 		const double tau = get_tau(eye);
 		const double k = 1.0 - std::exp(-p_delta * 0.4);
 		tau_eased_ = tau_eased_ < 0.0 ? tau : tau_eased_ + (tau - tau_eased_) * k;
+		// the cloud over the eye, eased the same way: what of the sun gets through
+		const double cloud = get_cloud(eye);
+		cloud_eased_ = cloud_eased_ < 0.0 ? cloud : cloud_eased_ + (cloud - cloud_eased_) * k;
 		if (RegolithAtmosphere *atmo = Object::cast_to<RegolithAtmosphere>(get_node_or_null(atmosphere_path_))) {
 			atmo->set_dust_tau(tau_eased_);
+			atmo->set_cloud_beam(std::exp(-std::max(cloud_eased_ - THIN_CLOUD_TAU, 0.0)));
 		}
 	}
 }

@@ -164,8 +164,8 @@ Climate::Climate(const ClimateConfig &p_config) :
 		cfg_(p_config) {}
 
 void Climate::create(const float *p_topo, const float *p_lum, const std::vector<std::array<double, 7>> &p_clim) {
-	for (Field *f : { &dust, &su, &sv, &lu, &lv, &ps, &ts, &tair, &co2, &frost, &wv, &tau_low, &tau_high, &topo, &alb_,
-				 &slope_e_, &slope_n_ }) {
+	for (Field *f : { &dust, &su, &sv, &lu, &lv, &ps, &ts, &tair, &co2, &frost, &wv, &precip, &snow, &lightning, &tau_low,
+				 &tau_high, &topo, &alb_, &slope_e_, &slope_n_ }) {
 		f->assign(size_t(N), 0.0f);
 	}
 	for (int l = 0; l < NL; ++l) {
@@ -267,220 +267,360 @@ void Climate::storms_at(double p_time, std::vector<Storm> &r_out) const {
 	}
 }
 
-void Climate::update(double p_time) {
+// Cyclones: seeded per sol at random longitudes in either hemisphere's
+// storm track, each living cyclone_life_sols and drifting east.
+void Climate::cyclones_at(double p_time, std::vector<Cyclone> &r_out) const {
+	r_out.clear();
+	const ClimateModel &m = cfg_.model;
+	if (m.cyclones_per_sol <= 0 || m.cyclone_tau <= 0.0) {
+		return;
+	}
+	const int64_t today = int64_t(std::floor(p_time / cfg_.sol_s));
+	const int64_t back = int64_t(std::ceil(m.cyclone_life_sols * 1.5));
+	for (int64_t s = today - back; s <= today; ++s) {
+		const double t0 = double(s) * cfg_.sol_s;
+		for (int c = 0; c < m.cyclones_per_sol; ++c) {
+			uint64_t h = mix(uint64_t(s) * 2246822519ull + uint64_t(c) * 3266489917ull + 0xc7c1ull);
+			auto next = [&h] {
+				h = mix(h);
+				return unit(h);
+			};
+			const double hemi = next() < 0.5 ? -1.0 : 1.0;
+			const double lat = hemi * (m.cyclone_lat_deg + (next() - 0.5) * 2.0 * m.cyclone_lat_spread_deg);
+			const double life = m.cyclone_life_sols * (0.6 + 0.8 * next());
+			const double age = (p_time - t0) / cfg_.sol_s - next();
+			if (age < 0.0 || age > life) {
+				continue;
+			}
+			const double a = age / life;
+			const double drift = m.cyclone_drift_ms * age * cfg_.sol_s / (cfg_.radius * std::max(std::cos(lat * DEG), 0.2));
+			const DVec3 centre = dir_of(lat * DEG, (next() * 2.0 - 1.0) * PI + drift);
+			const DVec3 east = normalize(cross(DVec3(0.0, 0.0, 1.0), centre));
+			const double env = sstep(0.0, 0.15, a) * (1.0 - sstep(0.6, 1.0, a));
+			r_out.push_back({ centre, east, cross(centre, east), m.cyclone_radius_m * (0.7 + 0.6 * next()), env, hemi });
+		}
+	}
+}
+
+struct Climate::Moment {
+	double time = 0.0, ls = 0.0, lt0 = 0.0, dec = 0.0, flux = 0.0, sd = 0.0, p_datum = 0.0;
+	double acb = 0.0, hood_n = 0.0, hood_s = 0.0, basin_season = 0.0, days = 0.0;
+	double base[3] = { 0.0, 0.0, 0.0 }; // dust: south, global, north
+	std::vector<Storm> storms;
+	std::vector<double> storm_cos, plume_k, basin_cos;
+	std::vector<DVec3> peaks, basins;
+	std::vector<Cyclone> cyclones;
+	double dust_k = 0.0, cloud_k = 0.0, cr = 1.0, sr = 0.0, peak_cos = 0.0, plume_cos = 0.0, cyclone_cos = 1.0;
+};
+
+// The zonal mean along one row of the grid.
+struct Climate::Row {
+	double lat = 0.0, latd = 0.0, clat = 0.0, u_zonal = 0.0, v_had = 0.0, band = 0.0;
+};
+
+void Climate::moment_at(double p_time, Moment &r_m) {
 	const ClimateModel &m = cfg_.model;
 	const double sol = cfg_.sol_s;
-	ls = solar_longitude(cfg_.orbit, cfg_.rotation, p_time);
-	const double lt0 = local_solar_time(sun_direction(cfg_.orbit, cfg_.rotation, p_time), 0.0);
+	r_m.time = p_time;
+	r_m.ls = solar_longitude(cfg_.orbit, cfg_.rotation, p_time);
+	const double ls = r_m.ls;
+	r_m.lt0 = local_solar_time(sun_direction(cfg_.orbit, cfg_.rotation, p_time), 0.0);
 	const double ls_r = ls * DEG;
-	const double dec = std::asin(std::sin(cfg_.obliquity_deg * DEG) * std::sin(ls_r));
+	r_m.dec = std::asin(std::sin(cfg_.obliquity_deg * DEG) * std::sin(ls_r));
 	const double ecc = cfg_.eccentricity;
-	const double flux = std::pow((1.0 + ecc * std::cos(ls_r - cfg_.perihelion_ls * DEG)) / (1.0 - ecc * ecc), 2.0);
+	r_m.flux = std::pow((1.0 + ecc * std::cos(ls_r - cfg_.perihelion_ls * DEG)) / (1.0 - ecc * ecc), 2.0);
 	// +1 in northern summer, -1 in southern
 	const double tilt = std::sin(cfg_.obliquity_deg * DEG);
-	const double sd = tilt != 0.0 ? std::sin(dec) / tilt : 0.0; // an untilted body has no summer
+	r_m.sd = tilt != 0.0 ? std::sin(r_m.dec) / tilt : 0.0; // an untilted body has no summer
 	// the datum pressure through the year
-	const double p_datum = cfg_.datum_pressure * (1.0 + m.pressure_annual * std::cos((ls - m.pressure_annual_ls) * DEG) +
-														 m.pressure_semiannual * std::cos(2.0 * (ls - m.pressure_semiannual_ls) * DEG));
-	const double acb = ramp(ls, m.belt_season, 1.0);
-	const double hood_n = clampd(0.5 + 0.7 * std::cos((ls - m.hood_peak_ls_north) * DEG), 0.0, 1.0);
-	const double hood_s = clampd(0.5 + 0.7 * std::cos((ls - m.hood_peak_ls_south) * DEG), 0.0, 1.0);
-	double base[3] = { m.dust_tau_default, m.dust_tau_default, m.dust_tau_default }; // south, global, north
+	r_m.p_datum = cfg_.datum_pressure * (1.0 + m.pressure_annual * std::cos((ls - m.pressure_annual_ls) * DEG) +
+												m.pressure_semiannual * std::cos(2.0 * (ls - m.pressure_semiannual_ls) * DEG));
+	r_m.acb = ramp(ls, m.belt_season, 1.0);
+	r_m.hood_n = clampd(0.5 + 0.7 * std::cos((ls - m.hood_peak_ls_north) * DEG), 0.0, 1.0);
+	r_m.hood_s = clampd(0.5 + 0.7 * std::cos((ls - m.hood_peak_ls_south) * DEG), 0.0, 1.0);
+	r_m.base[0] = r_m.base[1] = r_m.base[2] = m.dust_tau_default;
 	if (!clim_.empty()) {
-		base[0] = clim_at(2, ls);
-		base[1] = clim_at(0, ls);
-		base[2] = clim_at(4, ls);
+		r_m.base[0] = clim_at(2, ls);
+		r_m.base[1] = clim_at(0, ls);
+		r_m.base[2] = clim_at(4, ls);
 	}
-	std::vector<Storm> storms;
-	storms_at(p_time, storms);
-	std::vector<double> storm_cos(storms.size());
-	for (size_t s = 0; s < storms.size(); ++s) {
-		storm_cos[s] = std::cos(std::min(3.0 * storms[s].radius / cfg_.radius, PI));
+	storms_at(p_time, r_m.storms);
+	r_m.storm_cos.resize(r_m.storms.size());
+	for (size_t s = 0; s < r_m.storms.size(); ++s) {
+		r_m.storm_cos[s] = std::cos(std::min(3.0 * r_m.storms[s].radius / cfg_.radius, PI));
 	}
 	plumes_.erase(std::remove_if(plumes_.begin(), plumes_.end(),
 						  [&](const Plume &p_p) { return p_time < p_p.t0 || p_time - p_p.t0 > m.plume_life_sols * sol; }),
 			plumes_.end());
-	std::vector<double> plume_k(plumes_.size());
+	r_m.plume_k.resize(plumes_.size());
 	for (size_t q = 0; q < plumes_.size(); ++q) {
-		plume_k[q] = m.plume_tau * std::exp(-(p_time - plumes_[q].t0) / (m.plume_decay_sols * sol));
+		r_m.plume_k[q] = m.plume_tau * std::exp(-(p_time - plumes_[q].t0) / (m.plume_decay_sols * sol));
 	}
-	std::vector<DVec3> peaks(m.peaks.size());
-	for (size_t q = 0; q < peaks.size(); ++q) {
-		peaks[q] = dir_of(m.peaks[q].lat_deg * DEG, m.peaks[q].lon_deg * DEG);
+	r_m.peaks.resize(m.peaks.size());
+	for (size_t q = 0; q < r_m.peaks.size(); ++q) {
+		r_m.peaks[q] = dir_of(m.peaks[q].lat_deg * DEG, m.peaks[q].lon_deg * DEG);
 	}
-	std::vector<DVec3> basins(m.basins.size());
-	std::vector<double> basin_cos(m.basins.size());
-	for (size_t q = 0; q < basins.size(); ++q) {
-		basins[q] = dir_of(m.basins[q].lat_deg * DEG, m.basins[q].lon_deg * DEG);
-		basin_cos[q] = std::cos(std::min(3.0 * m.basins[q].radius_m / cfg_.radius, PI));
+	r_m.basins.resize(m.basins.size());
+	r_m.basin_cos.resize(m.basins.size());
+	for (size_t q = 0; q < r_m.basins.size(); ++q) {
+		r_m.basins[q] = dir_of(m.basins[q].lat_deg * DEG, m.basins[q].lon_deg * DEG);
+		r_m.basin_cos[q] = std::cos(std::min(3.0 * m.basins[q].radius_m / cfg_.radius, PI));
 	}
 	// the basins' cloudy season, never fully clear
-	const double basin_season = clampd(0.55 + 0.55 * std::cos((ls - m.basin_peak_ls) * DEG), 0.2, 1.0);
-	const double days = p_time / sol;
+	r_m.basin_season = clampd(0.55 + 0.55 * std::cos((ls - m.basin_peak_ls) * DEG), 0.2, 1.0);
+	r_m.days = p_time / sol;
 	// dust patches evolve over sols; clouds ride the jet
-	const double dust_k = cfg_.radius / m.dust_patch_m;
-	const double cloud_k = cfg_.radius / m.cloud_patch_m;
+	r_m.dust_k = cfg_.radius / m.dust_patch_m;
+	r_m.cloud_k = cfg_.radius / m.cloud_patch_m;
 	const double rot = std::fmod(p_time * m.cloud_drift_ms / cfg_.radius, TAU);
-	const double cr = std::cos(rot), sr = std::sin(rot);
-	const double peak_cos = std::cos(m.peak_cloud_radius_m * 2.5 / cfg_.radius);
-	const double plume_cos = std::cos(m.plume_radius_m * 3.0 / cfg_.radius);
+	r_m.cr = std::cos(rot);
+	r_m.sr = std::sin(rot);
+	r_m.peak_cos = std::cos(m.peak_cloud_radius_m * 2.5 / cfg_.radius);
+	r_m.plume_cos = std::cos(m.plume_radius_m * 3.0 / cfg_.radius);
+	cyclones_at(p_time, r_m.cyclones);
+	r_m.cyclone_cos = std::cos(std::min(3.0 * m.cyclone_radius_m * 1.3 / cfg_.radius, PI));
+}
+
+Climate::Row Climate::row_at(const Moment &p_m, int p_j) const {
+	const ClimateModel &m = cfg_.model;
+	Row r;
+	r.lat = lat_[size_t(p_j)];
+	r.latd = r.lat / DEG;
+	r.clat = std::cos(r.lat);
+	const double latd = r.latd;
+	// the zonal mean: easterly trades, the winter jet
+	const double winter = clampd(-p_m.sd * (r.lat >= 0.0 ? 1.0 : -1.0), 0.0, 1.0);
+	r.u_zonal = -m.trade_ms * std::exp(-(latd / m.trade_width_deg) * (latd / m.trade_width_deg)) +
+			(m.jet_ms + m.jet_winter_ms * winter) *
+					std::exp(-((std::fabs(latd) - m.jet_lat_deg) / m.jet_width_deg) *
+							((std::fabs(latd) - m.jet_lat_deg) / m.jet_width_deg));
+	// the Hadley cell's surface branch crosses to summer
+	r.v_had = m.hadley_ms * p_m.sd * std::exp(-(latd / m.hadley_width_deg) * (latd / m.hadley_width_deg));
+	r.band = latd < 0.0 ? lerpd(p_m.base[0], p_m.base[1], clampd(latd / -45.0, 0.0, 1.0))
+						: lerpd(p_m.base[1], p_m.base[2], clampd(latd / 45.0, 0.0, 1.0));
+	return r;
+}
+
+// The storms' and plumes' dust at p_d added to p_dust (the season's band
+// and patches), in that order; the storms' swirl and outflow into r_wind.
+double Climate::dust_and_swirl(const Moment &p_m, const DVec3 &p_d, double p_nd, double p_dust, DVec3 &r_wind) const {
+	const ClimateModel &m = cfg_.model;
+	double t_dust = p_dust;
+	for (size_t s = 0; s < p_m.storms.size(); ++s) {
+		const Storm &st = p_m.storms[s];
+		const double c = dot(p_d, st.centre);
+		if (c < p_m.storm_cos[s] || st.env <= 0.0) {
+			continue;
+		}
+		const double x = std::acos(clampd(c, -1.0, 1.0)) * cfg_.radius / st.radius;
+		t_dust += st.peak * st.env * std::exp(-x * x) * (0.55 + 0.9 * p_nd);
+		// cyclonic swirl, peaking at the radius, and the
+		// outflow at the front
+		const double hemi = st.centre.z >= 0.0 ? 1.0 : -1.0;
+		const DVec3 tang = cross(st.centre, p_d) * hemi;
+		const DVec3 out = p_d - st.centre * c;
+		const double tl = length(tang), ol = length(out);
+		const double swirl = m.storm_swirl_ms * st.env * x * std::exp(0.5 * (1.0 - x * x));
+		const double gust = m.storm_gust_ms * st.env * std::exp(-((x - 1.1) / 0.3) * ((x - 1.1) / 0.3));
+		if (tl > 1e-9) {
+			r_wind = r_wind + tang * (swirl / tl);
+		}
+		if (ol > 1e-9) {
+			r_wind = r_wind + out * (gust / ol);
+		}
+	}
+	for (size_t q = 0; q < plumes_.size(); ++q) {
+		const double c = dot(p_d, plumes_[q].centre);
+		if (c > p_m.plume_cos) {
+			const double r = std::acos(std::min(c, 1.0)) * cfg_.radius / m.plume_radius_m;
+			t_dust += p_m.plume_k[q] * std::exp(-r * r);
+		}
+	}
+	return t_dust;
+}
+
+// The cyclones' cloud at p_d (spiral arms round the eye and a front
+// trailing toward the equator) into r_tau, their winds into r_wind.
+void Climate::cyclone_cloud(const Moment &p_m, const DVec3 &p_d, double p_nc, double &r_tau, DVec3 &r_wind) const {
+	const ClimateModel &m = cfg_.model;
+	constexpr double SPIRAL_TIGHTNESS = 2.5; // arm turns per e-fold of radius
+	constexpr double FRONT_LENGTH = 2.5; // radii the front trails
+	for (const Cyclone &cy : p_m.cyclones) {
+		const double c = dot(p_d, cy.centre);
+		if (c < p_m.cyclone_cos || cy.env <= 0.0) {
+			continue;
+		}
+		const DVec3 off = (p_d - cy.centre * c) * cfg_.radius;
+		const double ox = dot(off, cy.east), oy = dot(off, cy.north);
+		const double x = std::hypot(ox, oy) / cy.radius;
+		const double theta = std::atan2(oy, ox);
+		const double arms = 0.5 + 0.5 * std::cos(2.0 * theta - cy.hemi * SPIRAL_TIGHTNESS * std::log(x + 0.05));
+		double tau = std::exp(-x * x) * (0.35 + 0.65 * arms);
+		// the front: toward the equator and a little west, thinning along it
+		const double fx = -0.45 * ox - cy.hemi * 0.9 * oy, fy = cy.hemi * 0.9 * ox - 0.45 * oy;
+		const double along = fx / cy.radius, across = fy / m.cyclone_front_m;
+		if (along > 0.0 && along < FRONT_LENGTH) {
+			tau += std::exp(-across * across) * (1.0 - along / FRONT_LENGTH);
+		}
+		r_tau += m.cyclone_tau * cy.env * tau * (0.6 + 0.8 * p_nc);
+		const DVec3 tang = cross(cy.centre, p_d) * cy.hemi;
+		const double tl = length(tang);
+		if (tl > 1e-9) {
+			r_wind = r_wind + tang * (m.cyclone_swirl_ms * cy.env * x * std::exp(0.5 * (1.0 - x * x)) / tl);
+		}
+	}
+}
+
+void Climate::update_cell(const Moment &p_m, const Row &p_row, int p_j, int p_i) {
+	const ClimateModel &m = cfg_.model;
+	const double lat = p_row.lat, latd = p_row.latd, clat = p_row.clat;
+	const double ls = p_m.ls;
+	const size_t k = size_t(p_j) * GW + p_i;
+	const DVec3 &d = dir_[k];
+	const double h = topo[k];
+	const double lt = fposmod(p_m.lt0 + lon_[size_t(p_i)] / DEG / 15.0, 24.0);
+	const double w_day = TAU / 24.0 * (lt - m.ground_peak_hour);
+	const double nd = fbm(DVec3(d.x * p_m.dust_k, d.y * p_m.dust_k, d.z * p_m.dust_k + p_m.days * 0.15), 11);
+	const DVec3 cd(d.x * p_m.cr + d.y * p_m.sr, -d.x * p_m.sr + d.y * p_m.cr, d.z);
+	// squeezed north-south: bands drawn out along the jet
+	const double nc = fbm(DVec3(cd.x * p_m.cloud_k, cd.y * p_m.cloud_k, cd.z * p_m.cloud_k * 3.5 + p_m.days * 0.3), 23);
+	const double ns = vnoise(d.x * 6.0, d.y * 6.0, d.z * 6.0, 37);
+	// dust: the season's band, patches, storms, plumes
+	DVec3 w3;
+	double t_dust = dust_and_swirl(p_m, d, nd, p_row.band * (0.8 + 0.4 * nd), w3);
+	double c_cyc = 0.0;
+	cyclone_cloud(p_m, d, nc, c_cyc, w3);
+	const DVec3 east_z(0.0, 0.0, 1.0);
+	const DVec3 east = normalize(cross(east_z, d));
+	const DVec3 north = cross(d, east);
+	t_dust = std::max(t_dust, m.dust_tau_floor);
+	dust[k] = float((t_dust - m.dust_tau_floor) / m.tau_per_dust);
+	// winds: zonal mean, the tide, slope flows, gusts
+	double ue = p_row.u_zonal + m.tide_east_ms * std::cos(w_day) * clat;
+	double vn = p_row.v_had + m.tide_north_ms * std::sin(w_day) * std::sin(lat);
+	const double ge = slope_e_[k], gn = slope_n_[k];
+	const double g = std::hypot(ge, gn);
+	if (g > 1e-5) {
+		// down the slope at night, up it by day
+		const double day = std::cos(w_day);
+		const double down = (day < 0.0 ? -m.slope_night_ms * day : -m.slope_day_ms * day) * std::tanh(g * 60.0);
+		ue -= ge / g * down;
+		vn -= gn / g * down;
+	}
+	ue += dot(w3, east) + m.gust_ms * (nd - 0.5);
+	vn += dot(w3, north) + m.gust_ms * (nc - 0.5);
+	su[k] = float(ue);
+	sv[k] = float(-vn);
+	lu[k] = float(2.2 * p_row.u_zonal + 0.5 * dot(w3, east));
+	lv[k] = float(0.5 * p_row.v_had);
+	// temperatures from the day's sun, damped by dust
+	const double tm = t_mean(m, lat, p_m.dec, p_m.flux, alb_[k], cfg_.solar_flux) + m.greenhouse_k;
+	const double daylit = std::acos(clampd(-std::tan(lat) * std::tan(p_m.dec), -1.0, 1.0)) / PI;
+	const double amp = m.diurnal_k * daylit * std::exp(-m.diurnal_dust_damping * t_dust) * (1.4 - 2.0 * alb_[k]);
+	const double shape = 0.75 * std::cos(w_day) + 0.25 * std::cos(2.0 * w_day);
+	const double w_air = TAU / 24.0 * (lt - m.air_peak_hour);
+	const double p_here = p_m.p_datum * std::exp(-h / cfg_.scale_height);
+	ps[k] = float(p_here);
+	// caps: CO2 by season and latitude, a ragged edge
+	const double lat_eff = std::fabs(latd) + 3.0 * (ns - 0.5);
+	const double c2 = cap_mass(m, lat_eff, ls, latd > 0.0);
+	co2[k] = float(c2);
+	double fr = latd > m.perennial_frost_lat_deg ? m.perennial_frost_kg_m2 : 0.0;
+	if (c2 <= 0.0 && cap_mass(m, lat_eff + m.frost_fringe_deg, ls, latd > 0.0) > 0.0) {
+		fr = std::max(fr, m.frost_fringe_kg_m2);
+	}
+	frost[k] = float(fr);
+	double tg = tm + amp * shape;
+	double ta = tm - m.air_below_ground_k + 0.6 * amp * (0.75 * std::cos(w_air) + 0.25 * std::cos(2.0 * w_air)) +
+			m.dust_warming_k * (t_dust - m.dust_tau_default) * daylit;
+	if (c2 > 0.0) {
+		tg = frost_point(m, p_here);
+		ta = std::min(ta, tg + m.cap_air_above_frost_k);
+	}
+	ts[k] = float(clampd(tg, m.ground_min_k, m.ground_max_k));
+	tair[k] = float(clampd(ta, m.air_min_k, m.air_max_k));
+	wv[k] = float(vapour_column(m, latd, ls) * (0.8 + 0.4 * ns));
+	// water ice clouds, each kind on its own levels
+	const double c_acb = m.belt_tau * p_m.acb *
+			std::exp(-((latd - m.belt_lat_deg) / m.belt_width_deg) * ((latd - m.belt_lat_deg) / m.belt_width_deg)) *
+			(0.3 + 1.4 * nc);
+	// year-round weather: patches over a third of the sky
+	const double wet = 0.6 + 0.4 * clampd(wv[k] / m.wet_column_kg_m2, 0.0, 1.5);
+	// a thin haze nearly everywhere, thicker in bands
+	const double c_patch = m.patch_tau * wet * (0.45 + 0.9 * sstep(0.3, 0.75, nc)) * (0.7 + 0.6 * ns);
+	// the basins fill with fog and haze, most in their season
+	double c_basin = 0.0;
+	for (size_t q = 0; q < p_m.basins.size(); ++q) {
+		const double c = dot(d, p_m.basins[q]);
+		if (c > p_m.basin_cos[q]) {
+			const double x = std::acos(std::min(c, 1.0)) * cfg_.radius / m.basins[q].radius_m;
+			c_basin += m.basins[q].weight * std::exp(-x * x);
+		}
+	}
+	c_basin *= p_m.basin_season * (0.6 + 0.5 * sstep(4.0, 7.0, lt) * (1.0 - sstep(10.0, 13.0, lt))) * (0.7 + 0.6 * nc);
+	double c_oro = 0.0;
+	const double afternoon = sstep(10.0, 14.0, lt) * (1.0 - sstep(17.0, 20.0, lt));
+	for (const DVec3 &pk : p_m.peaks) {
+		const double c = dot(d, pk);
+		if (c > p_m.peak_cos) {
+			const double r = std::acos(std::min(c, 1.0)) * cfg_.radius / m.peak_cloud_radius_m;
+			c_oro += (m.peak_cloud_tau + (m.peak_cloud_afternoon_tau + m.peak_cloud_belt_tau * p_m.acb) * afternoon) *
+					std::exp(-r * r);
+		}
+	}
+	const double c_hood = m.hood_tau * (0.3 + 1.4 * nc) *
+			(p_m.hood_n * std::exp(-((latd - m.hood_lat_deg) / m.hood_width_deg) * ((latd - m.hood_lat_deg) / m.hood_width_deg)) +
+					p_m.hood_s *
+							std::exp(-((latd + m.hood_lat_deg) / m.hood_width_deg) *
+									((latd + m.hood_lat_deg) / m.hood_width_deg)));
+	const double morning = sstep(3.0, 6.0, lt) * (1.0 - sstep(8.0, 10.0, lt));
+	const double c_fog = m.fog_tau * morning * sstep(m.fog_top_m, m.fog_full_m, h) * nc;
+	const double c_high = m.high_tau * nc * (1.0 - sstep(60.0, 75.0, std::fabs(latd)));
+	// wet weather: towers in the afternoon over warm, wet ground, and a
+	// deck over low ground
+	double c_conv = 0.0, c_deck = 0.0;
+	if (m.convection_tau > 0.0) {
+		const double cell_k = cfg_.radius / m.convection_cell_m;
+		// cells live a few hours: the noise's time axis runs fast
+		const double cells = sstep(0.55, 0.8, vnoise(d.x * cell_k, d.y * cell_k, d.z * cell_k + p_m.days * 4.0, 41));
+		const double warm = sstep(m.convection_min_air_k, m.convection_min_air_k + 8.0, ta);
+		const double moist = clampd(wv[k] / m.wet_column_kg_m2, 0.0, 1.0);
+		const double towers = sstep(11.0, 15.0, lt) * (1.0 - sstep(19.0, 23.0, lt));
+		c_conv = m.convection_tau * cells * warm * moist * (0.25 + 0.75 * towers);
+	}
+	if (m.deck_tau > 0.0) {
+		c_deck = m.deck_tau * sstep(m.deck_top_m, m.deck_full_m, h) * (0.5 + 1.0 * nc);
+	}
+	double lo_sum = 0.0, hi_sum = 0.0;
+	for (int l = 0; l < NL; ++l) {
+		const size_t lv = size_t(l);
+		double t = c_acb * m.belt_levels[lv] + c_oro * m.peak_levels[lv] + c_hood * m.hood_levels[lv] +
+				c_fog * m.fog_levels[lv] + c_high * m.high_levels[lv] + c_patch * m.patch_levels[lv] +
+				c_basin * m.basin_levels[lv];
+		if (c_cyc > 0.0 || c_conv > 0.0 || c_deck > 0.0) {
+			t += c_cyc * m.cyclone_levels[lv] + c_conv * m.convection_levels[lv] + c_deck * m.deck_levels[lv];
+		}
+		tau[lv][k] = float(t);
+		ice[lv][k] = float(t * m.ice_per_tau);
+		(l < NL_LOW ? lo_sum : hi_sum) += t;
+	}
+	tau_low[k] = float(lo_sum);
+	tau_high[k] = float(hi_sum);
+	// rain or snow from the storms', towers' and deck's thick cloud, lightning from the towers
+	const double raining = m.rain_tau > 0.0 ? std::max(c_cyc + c_conv + c_deck - m.rain_tau, 0.0) : 0.0;
+	precip[k] = float(raining * m.rain_mm_h_per_tau);
+	snow[k] = float(raining > 0.0 ? sstep(m.snow_below_k + 1.0, m.snow_below_k - 1.0, ta) : 0.0);
+	lightning[k] = float(m.lightning_tau > 0.0 ? std::max(c_conv - m.lightning_tau, 0.0) * m.lightning_per_tau : 0.0);
+}
+
+void Climate::update(double p_time) {
+	Moment moment;
+	moment_at(p_time, moment);
+	ls = moment.ls;
 	for (int j = 0; j < GH; ++j) {
-		const double lat = lat_[size_t(j)];
-		const double latd = lat / DEG;
-		const double clat = std::cos(lat);
-		// the zonal mean: easterly trades, the winter jet
-		const double winter = clampd(-sd * (lat >= 0.0 ? 1.0 : -1.0), 0.0, 1.0);
-		const double u_zonal = -m.trade_ms * std::exp(-(latd / m.trade_width_deg) * (latd / m.trade_width_deg)) +
-				(m.jet_ms + m.jet_winter_ms * winter) *
-						std::exp(-((std::fabs(latd) - m.jet_lat_deg) / m.jet_width_deg) *
-								((std::fabs(latd) - m.jet_lat_deg) / m.jet_width_deg));
-		// the Hadley cell's surface branch crosses to summer
-		const double v_had = m.hadley_ms * sd * std::exp(-(latd / m.hadley_width_deg) * (latd / m.hadley_width_deg));
-		const double band = latd < 0.0 ? lerpd(base[0], base[1], clampd(latd / -45.0, 0.0, 1.0))
-									   : lerpd(base[1], base[2], clampd(latd / 45.0, 0.0, 1.0));
-		const DVec3 east_z(0.0, 0.0, 1.0);
+		const Row row = row_at(moment, j);
 		for (int i = 0; i < GW; ++i) {
-			const size_t k = size_t(j) * GW + i;
-			const DVec3 &d = dir_[k];
-			const double h = topo[k];
-			const double lt = fposmod(lt0 + lon_[size_t(i)] / DEG / 15.0, 24.0);
-			const double w_day = TAU / 24.0 * (lt - m.ground_peak_hour);
-			const double nd = fbm(DVec3(d.x * dust_k, d.y * dust_k, d.z * dust_k + days * 0.15), 11);
-			const DVec3 cd(d.x * cr + d.y * sr, -d.x * sr + d.y * cr, d.z);
-			// squeezed north-south: bands drawn out along the jet
-			const double nc = fbm(DVec3(cd.x * cloud_k, cd.y * cloud_k, cd.z * cloud_k * 3.5 + days * 0.3), 23);
-			const double ns = vnoise(d.x * 6.0, d.y * 6.0, d.z * 6.0, 37);
-			// dust: the season's band, patches, storms, plumes
-			double t_dust = band * (0.8 + 0.4 * nd);
-			const DVec3 east = normalize(cross(east_z, d));
-			const DVec3 north = cross(d, east);
-			DVec3 w3;
-			for (size_t s = 0; s < storms.size(); ++s) {
-				const Storm &st = storms[s];
-				const double c = dot(d, st.centre);
-				if (c < storm_cos[s] || st.env <= 0.0) {
-					continue;
-				}
-				const double x = std::acos(clampd(c, -1.0, 1.0)) * cfg_.radius / st.radius;
-				t_dust += st.peak * st.env * std::exp(-x * x) * (0.55 + 0.9 * nd);
-				// cyclonic swirl, peaking at the radius, and the
-				// outflow at the front
-				const double hemi = st.centre.z >= 0.0 ? 1.0 : -1.0;
-				const DVec3 tang = cross(st.centre, d) * hemi;
-				const DVec3 out = d - st.centre * c;
-				const double tl = length(tang), ol = length(out);
-				const double swirl = m.storm_swirl_ms * st.env * x * std::exp(0.5 * (1.0 - x * x));
-				const double gust = m.storm_gust_ms * st.env * std::exp(-((x - 1.1) / 0.3) * ((x - 1.1) / 0.3));
-				if (tl > 1e-9) {
-					w3 = w3 + tang * (swirl / tl);
-				}
-				if (ol > 1e-9) {
-					w3 = w3 + out * (gust / ol);
-				}
-			}
-			for (size_t q = 0; q < plumes_.size(); ++q) {
-				const double c = dot(d, plumes_[q].centre);
-				if (c > plume_cos) {
-					const double r = std::acos(std::min(c, 1.0)) * cfg_.radius / m.plume_radius_m;
-					t_dust += plume_k[q] * std::exp(-r * r);
-				}
-			}
-			t_dust = std::max(t_dust, m.dust_tau_floor);
-			dust[k] = float((t_dust - m.dust_tau_floor) / m.tau_per_dust);
-			// winds: zonal mean, the tide, slope flows, gusts
-			double ue = u_zonal + m.tide_east_ms * std::cos(w_day) * clat;
-			double vn = v_had + m.tide_north_ms * std::sin(w_day) * std::sin(lat);
-			const double ge = slope_e_[k], gn = slope_n_[k];
-			const double g = std::hypot(ge, gn);
-			if (g > 1e-5) {
-				// down the slope at night, up it by day
-				const double day = std::cos(w_day);
-				const double down = (day < 0.0 ? -m.slope_night_ms * day : -m.slope_day_ms * day) * std::tanh(g * 60.0);
-				ue -= ge / g * down;
-				vn -= gn / g * down;
-			}
-			ue += dot(w3, east) + m.gust_ms * (nd - 0.5);
-			vn += dot(w3, north) + m.gust_ms * (nc - 0.5);
-			su[k] = float(ue);
-			sv[k] = float(-vn);
-			lu[k] = float(2.2 * u_zonal + 0.5 * dot(w3, east));
-			lv[k] = float(0.5 * v_had);
-			// temperatures from the day's sun, damped by dust
-			const double tm = t_mean(m, lat, dec, flux, alb_[k], cfg_.solar_flux);
-			const double daylit = std::acos(clampd(-std::tan(lat) * std::tan(dec), -1.0, 1.0)) / PI;
-			const double amp = m.diurnal_k * daylit * std::exp(-m.diurnal_dust_damping * t_dust) * (1.4 - 2.0 * alb_[k]);
-			const double shape = 0.75 * std::cos(w_day) + 0.25 * std::cos(2.0 * w_day);
-			const double w_air = TAU / 24.0 * (lt - m.air_peak_hour);
-			const double p_here = p_datum * std::exp(-h / cfg_.scale_height);
-			ps[k] = float(p_here);
-			// caps: CO2 by season and latitude, a ragged edge
-			const double lat_eff = std::fabs(latd) + 3.0 * (ns - 0.5);
-			const double c2 = cap_mass(m, lat_eff, ls, latd > 0.0);
-			co2[k] = float(c2);
-			double fr = latd > m.perennial_frost_lat_deg ? m.perennial_frost_kg_m2 : 0.0;
-			if (c2 <= 0.0 && cap_mass(m, lat_eff + m.frost_fringe_deg, ls, latd > 0.0) > 0.0) {
-				fr = std::max(fr, m.frost_fringe_kg_m2);
-			}
-			frost[k] = float(fr);
-			double tg = tm + amp * shape;
-			double ta = tm - m.air_below_ground_k + 0.6 * amp * (0.75 * std::cos(w_air) + 0.25 * std::cos(2.0 * w_air)) +
-					m.dust_warming_k * (t_dust - m.dust_tau_default) * daylit;
-			if (c2 > 0.0) {
-				tg = frost_point(m, p_here);
-				ta = std::min(ta, tg + m.cap_air_above_frost_k);
-			}
-			ts[k] = float(clampd(tg, m.ground_min_k, m.ground_max_k));
-			tair[k] = float(clampd(ta, m.air_min_k, m.air_max_k));
-			wv[k] = float(vapour_column(m, latd, ls) * (0.8 + 0.4 * ns));
-			// water ice clouds, each kind on its own levels
-			const double c_acb = m.belt_tau * acb *
-					std::exp(-((latd - m.belt_lat_deg) / m.belt_width_deg) * ((latd - m.belt_lat_deg) / m.belt_width_deg)) *
-					(0.3 + 1.4 * nc);
-			// year-round weather: patches over a third of the sky
-			const double wet = 0.6 + 0.4 * clampd(wv[k] / m.wet_column_kg_m2, 0.0, 1.5);
-			// a thin haze nearly everywhere, thicker in bands
-			const double c_patch = m.patch_tau * wet * (0.45 + 0.9 * sstep(0.3, 0.75, nc)) * (0.7 + 0.6 * ns);
-			// the basins fill with fog and haze, most in their season
-			double c_basin = 0.0;
-			for (size_t q = 0; q < basins.size(); ++q) {
-				const double c = dot(d, basins[q]);
-				if (c > basin_cos[q]) {
-					const double x = std::acos(std::min(c, 1.0)) * cfg_.radius / m.basins[q].radius_m;
-					c_basin += m.basins[q].weight * std::exp(-x * x);
-				}
-			}
-			c_basin *= basin_season * (0.6 + 0.5 * sstep(4.0, 7.0, lt) * (1.0 - sstep(10.0, 13.0, lt))) *
-					(0.7 + 0.6 * nc);
-			double c_oro = 0.0;
-			const double afternoon = sstep(10.0, 14.0, lt) * (1.0 - sstep(17.0, 20.0, lt));
-			for (const DVec3 &pk : peaks) {
-				const double c = dot(d, pk);
-				if (c > peak_cos) {
-					const double r = std::acos(std::min(c, 1.0)) * cfg_.radius / m.peak_cloud_radius_m;
-					c_oro += (m.peak_cloud_tau + (m.peak_cloud_afternoon_tau + m.peak_cloud_belt_tau * acb) * afternoon) *
-							std::exp(-r * r);
-				}
-			}
-			const double c_hood = m.hood_tau * (0.3 + 1.4 * nc) *
-					(hood_n * std::exp(-((latd - m.hood_lat_deg) / m.hood_width_deg) * ((latd - m.hood_lat_deg) / m.hood_width_deg)) +
-							hood_s *
-									std::exp(-((latd + m.hood_lat_deg) / m.hood_width_deg) *
-											((latd + m.hood_lat_deg) / m.hood_width_deg)));
-			const double morning = sstep(3.0, 6.0, lt) * (1.0 - sstep(8.0, 10.0, lt));
-			const double c_fog = m.fog_tau * morning * sstep(m.fog_top_m, m.fog_full_m, h) * nc;
-			const double c_high = m.high_tau * nc * (1.0 - sstep(60.0, 75.0, std::fabs(latd)));
-			double lo_sum = 0.0, hi_sum = 0.0;
-			for (int l = 0; l < NL; ++l) {
-				const size_t lv = size_t(l);
-				const double t = c_acb * m.belt_levels[lv] + c_oro * m.peak_levels[lv] + c_hood * m.hood_levels[lv] +
-						c_fog * m.fog_levels[lv] + c_high * m.high_levels[lv] + c_patch * m.patch_levels[lv] +
-						c_basin * m.basin_levels[lv];
-				tau[lv][k] = float(t);
-				ice[lv][k] = float(t * m.ice_per_tau);
-				(l < NL_LOW ? lo_sum : hi_sum) += t;
-			}
-			tau_low[k] = float(lo_sum);
-			tau_high[k] = float(hi_sum);
+			update_cell(moment, row, j, i);
 		}
 	}
 }

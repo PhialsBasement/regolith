@@ -18,6 +18,7 @@
 #include <godot_cpp/variant/string.hpp>
 
 #include "regolith/climate.hpp"
+#include "regolith/ground_wetness.hpp"
 #include "regolith/vec.hpp"
 
 namespace godot {
@@ -35,6 +36,7 @@ class RegolithWeather : public Node3D {
 public:
 	~RegolithWeather() override;
 	void _process(double p_delta) override;
+	void _enter_tree() override;
 	void _exit_tree() override;
 
 	void set_system_path(const NodePath &p_v) { system_path_ = p_v; }
@@ -49,6 +51,11 @@ public:
 	String get_climatology_path() const { return clim_path_; }
 	// body and grid overrides (ClimateConfig's field names)
 	void set_config(const Dictionary &p_v);
+	// the climate the config changes: "Mars" (the default) or "Wet"
+	// (regolith/climate_presets.hpp); the body's own radius, day, tilt
+	// and orbit always come from the body
+	void set_preset(const String &p_v);
+	String get_preset() const { return preset_; }
 	// the cloud levels' edges, m over the ground (the config's level_edges_m)
 	const std::array<double, regolith::CLIMATE_LEVELS + 1> &level_edges() const { return parsed_.model.level_edges_m; }
 	Dictionary get_config() const { return config_; }
@@ -67,6 +74,15 @@ public:
 	Vector2 get_frost(const Vector3 &p_pos) const; // CO2, water ice, kg/m2
 	double get_cloud(const Vector3 &p_pos) const; // visible tau
 	double get_vapor(const Vector3 &p_pos) const; // kg/m2
+	// rain or snow at the ground: (mm/h of water, the share falling as snow)
+	Vector2 get_precipitation(const Vector3 &p_pos) const;
+	double get_lightning(const Vector3 &p_pos) const; // flashes per km2 per hour
+	// the sky's cloud cover, 0 clear to 1 overcast
+	double get_cloud_cover(const Vector3 &p_pos) const;
+	// The densest weather level's mean extinction over a point (1/m): what
+	// a cloud renderer turns into the cover it draws (RegolithClouds::get_cover)
+	double get_cloud_extinction(const Vector3 &p_pos) const;
+	double get_ground_wetness(const Vector3 &p_pos) const; // 0 dry to 1 soaked
 	// tau below 14 km, tau above, ice column kg/m2
 	Vector3 get_cloud_layers(const Vector3 &p_pos) const;
 	// unit vector to the sun, body-fixed (z north, x lon 0)
@@ -88,10 +104,12 @@ protected:
 
 private:
 	struct Published {
-		std::vector<float> dust, cloud, lu, lv, su, sv, qv, ts, tair, p, co2, frost;
+		std::vector<float> dust, cloud, lu, lv, su, sv, qv, ts, tair, p, co2, frost, precip, snow, lightning;
+		std::vector<float> wet; // the ground's wetness, 0..1 per cell
 		std::array<std::vector<float>, 3> q;
 		std::vector<uint8_t> global, surface;
 		std::vector<float> tau_levels; // NL x N
+		std::vector<float> densest; // per cell, the densest level's mean extinction (1/m)
 		uint64_t version = 0;
 		double ls = 0.0;
 		bool fresh = false;
@@ -101,7 +119,7 @@ private:
 	RegolithBody *body() const;
 	void start();
 	void run();
-	void publish(const regolith::Climate &p_c);
+	void publish(const regolith::Climate &p_c, const regolith::GroundWetness &p_wet);
 	// render-space point -> planet pixels and the local axes
 	bool locate(const Vector3 &p_pos, double &r_px, double &r_py, regolith::DVec3 *r_dir = nullptr) const;
 	double pub_at(const std::vector<float> &p_f, const Vector3 &p_pos) const;
@@ -116,7 +134,9 @@ private:
 	String albedo_map_path_;
 	String clim_path_;
 	Dictionary config_;
-	regolith::ClimateConfig parsed_; // config_ as read, Mars where it says nothing
+	String preset_ = "Mars";
+	regolith::ClimateConfig parsed_; // the preset with config_ read over it
+	void parse();
 
 	std::unique_ptr<regolith::Climate> climate_;
 	RegolithBody *body_ptr_ = nullptr;
@@ -138,8 +158,10 @@ private:
 	double stat_time_ = 0.0;
 	uint64_t stat_updates_ = 0;
 
-	Ref<ImageTexture> global_tex_, surface_tex_;
+	Ref<ImageTexture> global_tex_, surface_tex_, wet_tex_;
 	double tau_eased_ = -1.0;
+	double cloud_eased_ = -1.0;
+	bool wet_shown_ = false;
 };
 
 } // namespace godot

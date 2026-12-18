@@ -134,6 +134,11 @@ public:
 	void _ready() override;
 	void _process(double p_delta) override;
 	void _exit_tree() override;
+	void _enter_tree() override;
+
+	// The cover drawn over a point, 0..COVER_MAX: its weather's densest
+	// level, by this look's coverage gain (as the march shader takes it)
+	double get_cover(const Vector3 &p_pos) const;
 
 	void set_system_path(const NodePath &p_v) { system_path_ = p_v; }
 	NodePath get_system_path() const { return system_path_; }

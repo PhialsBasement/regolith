@@ -48,6 +48,8 @@ using regolith::DVec3;
 namespace {
 
 constexpr int LIGHT_XY = 96, LIGHT_Z = 32;
+// the most cover the march draws (cloud_density in regolith_cloud_common.glsli)
+constexpr double COVER_MAX = 0.9;
 constexpr int SHAPE_N = 128, DETAIL_N = 32;
 constexpr int SHAPE_MIPS = 8, DETAIL_MIPS = 6; // down to 1
 // the cascades' altitudes (m over the datum): down to Z_MIN or the
@@ -424,7 +426,21 @@ void RegolithClouds::_bind_methods() {
 	CLOUD_PROP(sheet_thickness, FLOAT)
 	CLOUD_PROP(streak, FLOAT)
 	CLOUD_PROP(max_steps, INT)
+	ClassDB::bind_method(D_METHOD("get_cover", "position"), &RegolithClouds::get_cover);
 #undef CLOUD_PROP
+}
+
+// Found by what reports the sky: the clouds over a body's weather.
+void RegolithClouds::_enter_tree() {
+	add_to_group("regolith_clouds");
+}
+
+double RegolithClouds::get_cover(const Vector3 &p_pos) const {
+	const RegolithWeather *w = Object::cast_to<RegolithWeather>(get_node_or_null(weather_path_));
+	if (!w) {
+		return 0.0;
+	}
+	return std::clamp(w->get_cloud_extinction(p_pos) * look_.coverage_gain, 0.0, COVER_MAX);
 }
 
 void RegolithClouds::_ready() {
@@ -561,7 +577,9 @@ void RegolithClouds::_process(double p_delta) {
 	f.sun = regolith::to_v(sys->sun_in_body(b));
 	DirectionalLight3D *sun = Object::cast_to<DirectionalLight3D>(get_node_or_null(sun_path_));
 	if (sun && sun->is_visible_in_tree()) {
-		f.sun_energy = sun->get_param(Light3D::PARAM_ENERGY);
+		// the sun over the clouds: the scene's light is dimmed under them,
+		// and they shade themselves
+		f.sun_energy = atmo ? atmo->get_sun_over_clouds() : double(sun->get_param(Light3D::PARAM_ENERGY));
 		f.sun_color = sun->get_color();
 	}
 	Ref<Environment> env = get_viewport()->get_world_3d()->get_environment();

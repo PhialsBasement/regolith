@@ -57,6 +57,8 @@ add_library(regolith_core STATIC
 	core/src/codec.cpp
 	core/src/cube.cpp
 	core/src/climate.cpp
+	core/src/climate_presets.cpp
+	core/src/ground_wetness.cpp
 	core/src/air.cpp
 	core/src/body_presets.cpp
 	core/src/ephemeris.cpp
@@ -71,6 +73,7 @@ add_library(regolith_core STATIC
 	core/src/eroded_detail.cpp
 	core/src/synth.cpp
 	core/src/tile_loader.cpp
+	core/src/volume_edits.cpp
 )
 target_include_directories(regolith_core PRIVATE thirdparty/fastnoiselite)
 find_package(Threads REQUIRED)
@@ -103,17 +106,21 @@ if(REGOLITH_BUILD_TESTS)
 		tests/test_cube.cpp
 		tests/test_air.cpp
 		tests/test_climate.cpp
+		tests/test_climate_presets.cpp
+		tests/test_ground_wetness.cpp
 		tests/test_ephemeris.cpp
 		tests/test_exact_math.cpp
 		tests/test_pack.cpp
 		tests/test_eroded.cpp
 		tests/test_fold.cpp
+		tests/test_gravity.cpp
 		tests/test_horizon.cpp
 		tests/test_kepler.cpp
 		tests/test_patch.cpp
 		tests/test_select.cpp
 		tests/test_synth.cpp
 		tests/test_tiles.cpp
+		tests/test_volume_edits.cpp
 	)
 	target_link_libraries(regolith_core_tests PRIVATE regolith_core)
 	target_compile_options(regolith_core_tests PRIVATE ${REGOLITH_FP_FLAGS})
@@ -142,6 +149,9 @@ if(REGOLITH_BUILD_GDEXTENSION)
 		gdext/regolith_clouds.cpp
 		gdext/regolith_editor.cpp
 		gdext/regolith_engine.cpp
+		gdext/regolith_volume.cpp
+		gdext/regolith_precipitation.cpp
+		gdext/surface_domains.cpp
 	)
 	target_link_libraries(regolith PRIVATE godot::cpp regolith_core)
 	target_compile_options(regolith PRIVATE ${REGOLITH_FP_FLAGS})
@@ -158,7 +168,8 @@ if(REGOLITH_BUILD_GDEXTENSION)
 	configure_file(LICENSE "${REGOLITH_ADDON_DIR}/LICENSE" COPYONLY)
 	configure_file(addon/regolith_terrain.gdshader
 		"${REGOLITH_ADDON_DIR}/regolith_terrain.gdshader" COPYONLY)
-	foreach(f regolith_clipmap_core.gdshaderinc regolith_surface_default.gdshaderinc regolith_cloud_common.glsli
+	foreach(f regolith_clipmap_core.gdshaderinc regolith_volume_core.gdshaderinc regolith_ground_common.gdshaderinc
+			regolith_surface_default.gdshaderinc regolith_cloud_common.glsli
 			regolith_cloud_noise.glsl regolith_cloud_light.glsl regolith_cloud_march.glsl regolith_cloud_composite.glsl
 			regolith_cloud_mip.glsl regolith_cloud_resolve.glsl
 			regolith_air_common.glsli regolith_air_transmittance.glsl regolith_air_multiscatter.glsl

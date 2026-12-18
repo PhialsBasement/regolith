@@ -890,6 +890,7 @@ void RegolithAtmosphere::_process(double p_delta) {
 		body->set_material_param("air_e", air_e_tex_);
 		body->set_material_param("air_shape", Vector4(real_t(t_base), real_t(t_top), real_t(t_datum), real_t(body->r_ref())));
 		body->set_material_param("sun_top", real_t(sun_energy_ * exposure_ * sys->get_sun_visible()));
+		body->set_material_param("beam_share", real_t(cloud_beam_));
 		// airglow overhead lights the night ground: pi L, in suns at
 		// 1 AU, at the eye's gain; no air, no glow
 		const real_t glow = has_air ? real_t(f.star_scale * airglow_) : real_t(0.0);
@@ -897,7 +898,8 @@ void RegolithAtmosphere::_process(double p_delta) {
 	}
 	const double peak = std::max({ tr[0], tr[1], tr[2], 1e-9 });
 	sun_color_ = Color(tr[0] / peak, tr[1] / peak, tr[2] / peak);
-	const double energy = sun_energy_ * peak * sun_vis_ * sys->get_sun_visible() * sys->get_sun_scale();
+	sun_over_clouds_ = sun_energy_ * peak * sun_vis_ * sys->get_sun_visible() * sys->get_sun_scale();
+	const double energy = sun_over_clouds_ * cloud_beam_;
 	if (DirectionalLight3D *light = Object::cast_to<DirectionalLight3D>(get_node_or_null(sun_path_))) {
 		light->set_param(Light3D::PARAM_ENERGY, real_t(energy));
 		light->set_color(sun_color_);

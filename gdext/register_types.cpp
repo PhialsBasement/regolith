@@ -12,6 +12,7 @@
 #include "regolith_atmosphere.hpp"
 #include "regolith_body.hpp"
 #include "regolith_clouds.hpp"
+#include "regolith_precipitation.hpp"
 #include "regolith_editor.hpp"
 #include "regolith_weather.hpp"
 #include "regolith_collider.hpp"
@@ -40,6 +41,7 @@ void initialize_regolith(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(RegolithWeather);
 	GDREGISTER_CLASS(RegolithCloudEffect);
 	GDREGISTER_CLASS(RegolithClouds);
+	GDREGISTER_CLASS(RegolithPrecipitation);
 }
 
 void uninitialize_regolith(ModuleInitializationLevel p_level) {

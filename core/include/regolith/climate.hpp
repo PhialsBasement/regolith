@@ -80,6 +80,9 @@ public:
 	// u east, v south (the grid is y-down); su/sv at the
 	// surface, lu/lv aloft
 	Field dust, su, sv, lu, lv, ps, ts, tair, co2, frost, wv;
+	// precipitation (mm/h of water), the share of it falling as snow, and
+	// lightning flashes per km2 per hour
+	Field precip, snow, lightning;
 	std::array<Field, NL> tau, ice;
 	Field tau_low, tau_high, topo;
 	double ls = 0.0;
@@ -97,8 +100,24 @@ private:
 		double t0;
 	};
 
+	// A wet weather system: its centre, local east and north there, and
+	// which hemisphere's way it turns.
+	struct Cyclone {
+		DVec3 centre, east, north;
+		double radius, env, hemi;
+	};
+	// What one update shares across the grid (climate.cpp).
+	struct Moment;
+	struct Row;
+
 	void storms_at(double p_time, std::vector<Storm> &r_out) const;
+	void cyclones_at(double p_time, std::vector<Cyclone> &r_out) const;
 	double clim_at(int p_col, double p_ls) const;
+	void moment_at(double p_time, Moment &r_m);
+	Row row_at(const Moment &p_m, int p_j) const;
+	void update_cell(const Moment &p_m, const Row &p_row, int p_j, int p_i);
+	double dust_and_swirl(const Moment &p_m, const DVec3 &p_d, double p_nd, double p_dust, DVec3 &r_wind) const;
+	void cyclone_cloud(const Moment &p_m, const DVec3 &p_d, double p_nc, double &r_tau, DVec3 &r_wind) const;
 
 	ClimateConfig cfg_;
 	std::vector<DVec3> dir_; // cell unit vectors

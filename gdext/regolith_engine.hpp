@@ -21,9 +21,13 @@ bool regolith_engine_double();
 std::string regolith_disk_path(const String &p_path);
 // the terrain shader for this engine: name without extension
 String regolith_terrain_shader(const String &p_name);
-// The clipmap terrain: the core with a surface (.gdshaderinc,
-// empty: Regolith's default) inlined, fitted to this engine.
-Ref<Shader> regolith_clipmap_shader(const String &p_surface_path);
+// A ground shader: its core with a surface (.gdshaderinc, empty:
+// Regolith's default) inlined, fitted to this engine.
+enum class RegolithGroundShader {
+	CLIPMAP, // the terrain
+	VOLUME, // the dug ground's chunk meshes
+};
+Ref<Shader> regolith_ground_shader(RegolithGroundShader p_kind, const String &p_surface_path);
 // One loud error per run: single precision is broken, stock
 // Godot far slower than Regolith is made for.
 void regolith_engine_warn_once();

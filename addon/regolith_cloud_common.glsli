@@ -109,7 +109,7 @@ float cloud_density(vec3 pb, float foot) {
 	vec2 ll = lonlat(d);
 	float h = r - p.planet.x - texture(topo_tex, ll).r;
 	float sb = sigma_bar(ll, h);
-	float cov = clamp(sb * p.look.z, 0.0, 0.9);
+	float cov = clamp(sb * p.look.z, 0.0, 0.9); // 0.9: COVER_MAX in regolith_clouds.cpp
 	if (cov < 0.004) {
 		return 0.0;
 	}

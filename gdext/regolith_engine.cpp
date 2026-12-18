@@ -112,8 +112,10 @@ std::string regolith_disk_path(const String &p_path) {
 	return out_path;
 }
 
-Ref<Shader> regolith_clipmap_shader(const String &p_surface_path) {
-	const String core = include_code("res://addons/regolith/regolith_clipmap_core.gdshaderinc");
+Ref<Shader> regolith_ground_shader(RegolithGroundShader p_kind, const String &p_surface_path) {
+	const String core = include_code(p_kind == RegolithGroundShader::CLIPMAP
+					? String("res://addons/regolith/regolith_clipmap_core.gdshaderinc")
+					: String("res://addons/regolith/regolith_volume_core.gdshaderinc"));
 	const String path = p_surface_path.is_empty() ? String("res://addons/regolith/regolith_surface_default.gdshaderinc")
 												  : p_surface_path;
 	const String surface = include_code(path);

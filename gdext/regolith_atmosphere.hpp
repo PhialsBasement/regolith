@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <algorithm>
+
 #include <atomic>
 #include <mutex>
 
@@ -129,6 +131,12 @@ public:
 	void set_air(const String &p_v);
 	String get_air() const { return air_; }
 	void set_dust_tau(double p_v) { dust_tau_ = p_v; }
+	// the share of the direct sun the cloud over the eye lets through
+	// (a weather sets it; 1 without one)
+	void set_cloud_beam(double p_v) { cloud_beam_ = std::clamp(p_v, 0.0, 1.0); }
+	// the sun light's energy before the cloud took its share: what the
+	// clouds themselves are lit by (they shade themselves)
+	double get_sun_over_clouds() const { return sun_over_clouds_; }
 	double get_dust_tau() const { return dust_tau_; }
 	void set_dust_scale(double p_v);
 	double get_dust_scale() const { return dust_scale_; }
@@ -191,6 +199,8 @@ private:
 	String air_ = "Mars";
 	regolith::AirModel custom_; // per metre, heights in metres
 	double dust_tau_ = 0.35;
+	double cloud_beam_ = 1.0;
+	double sun_over_clouds_ = 0.0;
 	// the share of dust_tau the air renders: a game's look over
 	// the optical depth its weather reports; 1 renders it as given
 	double dust_scale_ = 1.0;

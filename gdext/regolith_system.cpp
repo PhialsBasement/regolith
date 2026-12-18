@@ -38,6 +38,7 @@
 #include "convert.hpp"
 #include "regolith/cube.hpp"
 #include "regolith/ephemeris.hpp"
+#include "regolith/gravity.hpp"
 #include "regolith/kepler.hpp"
 #include "regolith_body.hpp"
 #include "regolith_vessel.hpp"
@@ -535,13 +536,11 @@ DVec3 RegolithSystem::field(const DVec3 &p_x, const RegolithBody *p_skip) const 
 		const Pose &bp = pose_of(b);
 		const DVec3 d = p_x - bp.position;
 		const double r = regolith::length(d);
-		if (r < 1.0) {
-			continue;
-		}
 		const double gm = b->get_gm();
-		g = g - d * (gm / (r * r * r));
+		g = g + regolith::body_pull(d, gm, b->r_ref());
 		const double j2 = b->get_j2();
-		if (j2 != 0.0) {
+		// the oblateness term is the shape seen from outside
+		if (j2 != 0.0 && r >= b->r_ref()) {
 			// Oblateness: -(3/2) J2 GM R^2/r^4 [(1-5c^2) d/r + 2c k]
 			const DVec3 k = bp.axes[2];
 			const double c = regolith::dot(d, k) / r;
@@ -1613,8 +1612,15 @@ double RegolithSystem::get_ground_clearance(const Vector3 &p_pos, const String &
 	if (!body || !anchored_) {
 		return std::nan("");
 	}
-	const DVec3 x = body_point(body, p_pos);
-	return regolith::length(x) - body->surface_radius(regolith::normalize(x), false);
+	return body->ground_clearance(body_point(body, p_pos));
+}
+
+double RegolithSystem::get_ground_hit(const Vector3 &p_from, const Vector3 &p_to, const String &p_body) const {
+	const RegolithBody *body = query_body(p_body);
+	if (!body || !anchored_) {
+		return std::nan("");
+	}
+	return body->first_solid(body_point(body, p_from), body_point(body, p_to));
 }
 
 double RegolithSystem::get_sun_visibility(const Vector3 &p_pos, const String &p_body) const {
@@ -1627,7 +1633,7 @@ double RegolithSystem::get_sun_visibility(const Vector3 &p_pos, const String &p_
 	const DVec3 to_sun = regolith::normalize(camera_heliocentric() * -1.0);
 	const DVec3 *ax = pose_of(body).axes;
 	const DVec3 sun(regolith::dot(to_sun, ax[0]), regolith::dot(to_sun, ax[1]), regolith::dot(to_sun, ax[2]));
-	return body->sun_visibility(regolith::normalize(x), sun);
+	return body->sun_visibility_at(x, sun);
 }
 
 String RegolithSystem::get_dominant_name() const {
