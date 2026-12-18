@@ -65,6 +65,22 @@ Regolith is made for Godot 4.7.2 with a few renderer patches and
 double precision. `engine/build_godot.sh` (or `build_godot.ps1` on
 Windows) builds that Godot, editor and export templates. On a stock
 Godot it still runs, slowly, and warns you. See `engine/README.md`.
+One patch keeps billboards (`Label3D`, `Sprite3D`) precise far from
+the render origin, where a stock double build moves them by tens of km.
+
+### Very large worlds
+
+A double-precision build keeps positions exact 10^11 m from the render
+origin, but not everything in Godot does:
+
+- **Physics.** Jolt's broad phase stores bounds in floats, so far
+  from the origin every query tests every body nearby. A ray near a
+  planet 3.6 x 10^11 m out cost about 0.34 ms with Jolt and 0.003 ms with
+  GodotPhysics3D, which is double throughout in a double build. Use
+  GodotPhysics3D for space-scale worlds.
+- **Particles.** With `skip_vertex_transform`, a double build applies
+  a particle's own transform twice (`scene_forward_clustered.glsl`).
+  Leave it off in particle shaders.
 
 ## Bodies from DEMs
 
@@ -86,6 +102,35 @@ Underneath is `regolith_bake dem`, which reads a plain global float32
 grid and also takes a datum raster (an areoid or selenoid) for
 bodies whose heights are over one. `tools/verify_pack.py dem`
 checks a baked pack against its grid independently.
+
+A body generated on the cube grid rather than sampled from a raster
+bakes with `regolith_bake cube --name NAME --faces DIR --m M
+--datum-radius R --out DIR`: six `face_<0..5>.f32` files of (M+1)^2
+heights, every coarser level made from them.
+
+## Ground below the data
+
+A pack holds a body's relief down to its own spacing; a
+`RegolithBody`'s `synthesis` adds the ground below it, as tiles
+stream in:
+
+- `Mars`: mors's terrain passes, carried to the finest level: detail
+  and dunes, roughness, small craters, ripples and hummocks, thermal
+  weathering (`docs/synth.md`);
+- `Phobos`: no added ground, only its dark regolith colouring;
+- `Eroded`: for a body whose pack holds only its large-scale
+  relief. An erosion filter (after Rune Skovbo Johansen's Advanced
+  Terrain Erosion Filter) cuts gullies, one octave per level, carried
+  from each tile to its children; ridged hill country from 2 km to
+  128 m rises where the ground is rugged or the pack is steep; uneven
+  ground and wind dunes come down to about a metre. Its tiles agree
+  bit for bit within and across faces.
+
+The synthesised ground is the same on every machine: its maths (sin,
+cos, exp and friends) come from fixed polynomials, never the C
+library. Set `collision_level` to the
+level drawn near the player (15 for `Eroded`) so walkers stand on the
+finest hills, not inside them.
 
 ## Sky and atmosphere
 
@@ -120,6 +165,10 @@ Data: Yale Bright Star Catalogue, 5th ed. (Hoffleit and Warren,
 Visualization Studio, Deep Star Maps 2020. `tools/make_sky_data.gd`
 rebuilds `regolith_stars.res` and `regolith_milkyway.res` from them.
 
+`RegolithAtmosphere.get_ground_light(sun_cosine)` gives the sky and
+sun light on level ground for a sun at that height, from the air's
+own tables: how bright a game's shadows will be under a given air.
+
 `RegolithSystem.get_sun_visibility(position)` says how much of the
 sun's disc clears the terrain at a point, 0 to 1, from the same
 horizon maps the terrain's shadows are drawn from: a point is dark
@@ -148,9 +197,51 @@ dictionary, and every key left out is Mars's:
   Mars value.
 
 A key of the wrong shape or out of range is reported and keeps
-Mars's value. `RegolithClouds` draws the weather's clouds as
-sheets: `sheet_gap`, `sheet_thickness` and `streak` (3 km, 600 m
-and 6 for Mars's ice clouds) shape them.
+Mars's value.
+
+The weather's `preset` picks the climate the config starts from:
+`Mars`, or `Wet`, a world with storms, afternoon towers over warm
+ground and low cloud decks. Either is fitted to its body: its day,
+seasons, size and gravity come from the `RegolithBody` it runs on.
+At any point the weather reports rain or snow
+(`get_precipitation`, mm/h and the share falling as snow), lightning
+(`get_lightning`, flashes per km^2 per hour), cloud
+(`get_cloud_cover`, `get_cloud_extinction`) and how wet the ground is
+(`get_ground_wetness`), and the terrain darkens where it is wet.
+
+`RegolithPrecipitation` draws the rain and snow round the camera:
+drops held still in the world as the camera moves, slanted by the
+wind, stopped by every collider and by the ground itself, dug ground
+included, and shortening into whatever they land on. It throws
+lightning at the weather's rate: a bolt, a flash of light, and the
+`lightning_flash(position, distance_m)` signal for thunder
+(`strike_at`, `strike_at_point` for a game's own strikes).
+
+`RegolithClouds` draws the weather's clouds as sheets:
+`sheet_gap`, `sheet_thickness` and `streak` (3 km, 600 m and 6 for
+Mars's ice clouds) shape them, and `coverage_gain` turns the
+weather's cloud into drawn cover. The clouds are lit by the sun
+above them while the ground under overcast is dimmed, and the air's
+haze falls on them only toward the horizon, so a storm overhead
+stands clear. `get_cover(position)` is the cover drawn over a point,
+for a game that names the sky; cloud nodes join the
+`regolith_clouds` group.
+
+## Digging and building ground
+
+`RegolithBody.add_volume_edit(kind, position, radius, normal,
+strength)` digs (kind 0), fills (1) or levels to a plane (2). The
+ground round an edit becomes a volume: 16 m chunks meshed at 1 m from
+the terrain and every edit, with the terrain masked away underneath,
+and collision where colliders are. `volume_change` says how many m^3
+an edit would move first (negative when it digs);
+`get_volume_edits` / `set_volume_edits` save and restore them.
+Dug ground shades the sun underground and stops the rain, and
+`RegolithSystem.get_ground_hit(from, to)` marches a segment through
+the terrain and the edits to where it first meets rock.
+
+Below a body's surface `RegolithSystem.get_gravity(position)` falls
+off toward its centre, as it does inside a real body.
 
 ## Example
 
