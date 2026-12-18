@@ -82,6 +82,9 @@ public:
 	// The densest weather level's mean extinction over a point (1/m): what
 	// a cloud renderer turns into the cover it draws (RegolithClouds::get_cover)
 	double get_cloud_extinction(const Vector3 &p_pos) const;
+	// The top of the cloud dense enough to rain from over a point (m over
+	// the ground, 0 where there is none): rain and snow fall below it
+	double get_cloud_top(const Vector3 &p_pos) const;
 	double get_ground_wetness(const Vector3 &p_pos) const; // 0 dry to 1 soaked
 	// tau below 14 km, tau above, ice column kg/m2
 	Vector3 get_cloud_layers(const Vector3 &p_pos) const;
@@ -110,6 +113,7 @@ private:
 		std::vector<uint8_t> global, surface;
 		std::vector<float> tau_levels; // NL x N
 		std::vector<float> densest; // per cell, the densest level's mean extinction (1/m)
+		std::vector<float> dense_top; // per cell, the top of its dense cloud (m over the ground)
 		uint64_t version = 0;
 		double ls = 0.0;
 		bool fresh = false;

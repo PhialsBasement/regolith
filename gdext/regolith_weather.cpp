@@ -45,6 +45,9 @@ constexpr int TOPO_LEVEL = 1; // ~40 km samples for 2 deg cells
 constexpr int REFRESH_MS = 250;
 // cloud thinner than this (an ice haze) barely dims the direct sun
 constexpr double THIN_CLOUD_TAU = 1.0;
+// cloud this dense (mean extinction, 1/m) can rain: storm and tower cloud
+// (about 1e-3), not the thin cirrus over everything (about 3e-5)
+constexpr float RAIN_CLOUD_SIGMA = 1e-4f;
 
 PackedByteArray bytes_of(const std::vector<uint8_t> &p_v) {
 	PackedByteArray a;
@@ -86,6 +89,7 @@ void RegolithWeather::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_frost", "position"), &RegolithWeather::get_frost);
 	ClassDB::bind_method(D_METHOD("get_cloud", "position"), &RegolithWeather::get_cloud);
 	ClassDB::bind_method(D_METHOD("get_cloud_extinction", "position"), &RegolithWeather::get_cloud_extinction);
+	ClassDB::bind_method(D_METHOD("get_cloud_top", "position"), &RegolithWeather::get_cloud_top);
 	ClassDB::bind_method(D_METHOD("get_vapor", "position"), &RegolithWeather::get_vapor);
 	ClassDB::bind_method(D_METHOD("get_cloud_layers", "position"), &RegolithWeather::get_cloud_layers);
 	ClassDB::bind_method(D_METHOD("get_sun_direction"), &RegolithWeather::get_sun_direction);
@@ -277,12 +281,17 @@ void RegolithWeather::publish(const Climate &p_c, const regolith::GroundWetness 
 	p_c.pack_surface(p.surface);
 	p.tau_levels.resize(size_t(Climate::NL) * n);
 	p.densest.assign(n, 0.0f);
+	p.dense_top.assign(n, 0.0f);
 	const auto &edges = parsed_.model.level_edges_m;
 	for (int l = 0; l < Climate::NL; ++l) {
 		std::memcpy(p.tau_levels.data() + size_t(l) * n, p_c.tau[size_t(l)].data(), n * sizeof(float));
 		const float depth_m = float(edges[size_t(l) + 1] - edges[size_t(l)]);
 		for (size_t k = 0; k < n; ++k) {
-			p.densest[k] = std::max(p.densest[k], p_c.tau[size_t(l)][k] / depth_m);
+			const float sigma = p_c.tau[size_t(l)][k] / depth_m;
+			p.densest[k] = std::max(p.densest[k], sigma);
+			if (sigma >= RAIN_CLOUD_SIGMA) {
+				p.dense_top[k] = float(edges[size_t(l) + 1]);
+			}
 		}
 	}
 	p.ls = p_c.ls;
@@ -480,6 +489,12 @@ double RegolithWeather::get_ground_wetness(const Vector3 &p_pos) const {
 
 double RegolithWeather::get_cloud_cover(const Vector3 &p_pos) const {
 	return 1.0 - std::exp(-get_cloud(p_pos));
+}
+
+double RegolithWeather::get_cloud_top(const Vector3 &p_pos) const {
+	std::lock_guard<std::mutex> guard(mutex_);
+	const double t = pub_at(pub_.dense_top, p_pos);
+	return std::isnan(t) ? 0.0 : t;
 }
 
 double RegolithWeather::get_cloud_extinction(const Vector3 &p_pos) const {

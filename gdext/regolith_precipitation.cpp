@@ -456,7 +456,10 @@ void RegolithPrecipitation::_process(double p_delta) {
 	const bool here = body && w->is_ready() && sys->get_dominant_name() == body->get_name();
 	const Vector3 eye = cam->get_global_position();
 	const Vector3 up = sys->get_up(eye);
-	const Vector2 fall = here ? w->get_precipitation(eye) : Vector2();
+	// rain falls in and below its cloud: none round an eye above its top
+	const double over_ground = sys->get_ground_clearance(eye);
+	const bool under_rain = here && !(over_ground > w->get_cloud_top(eye));
+	const Vector2 fall = here && under_rain ? w->get_precipitation(eye) : Vector2();
 	const Vector3 wind = here ? w->get_wind(eye) : Vector3();
 	place(eye, up, cam->get_global_transform());
 	const double ratio = fall.x / full_rain_mm_h_;
