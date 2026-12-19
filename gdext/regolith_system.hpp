@@ -19,6 +19,7 @@
 #include <godot_cpp/variant/vector3.hpp>
 
 #include "fixed_carrier.hpp"
+#include "regolith/ephemeris.hpp"
 #include "regolith/patch.hpp"
 
 namespace godot {
@@ -71,6 +72,9 @@ public:
 	RegolithBody *central() const { return central_; }
 	regolith::DVec3 central_heliocentric(double p_t) const;
 	const RegolithBody *season_body() const;
+	// The heliocentric orbit p_body goes round the sun on: a moon's
+	// is its planet's.
+	const regolith::OrbitElements &orbit_round_sun(const RegolithBody *p_body) const;
 	// the camera from the sun (ICRF, m), and the sun's brightness
 	// there over the central body's (inverse square)
 	regolith::DVec3 camera_heliocentric() const;
@@ -257,6 +261,8 @@ private:
 	const RegolithBody *struck(const regolith::DVec3 &p_x, double p_t) const;
 	double ground_clearance_at(const RegolithBody *p_body, const regolith::DVec3 &p_x, double p_t) const;
 	const RegolithBody *parent_of(const RegolithBody *p_body) const;
+	void resolve_parents();
+	const RegolithBody *named_parent(const RegolithBody *p_moon) const;
 	static String body_name(const RegolithBody *p_body);
 	void land_parked(RegolithVessel *p_vessel, const RegolithBody *p_body, double p_t);
 	// patched conics: re-park at each sphere-of-influence change
@@ -303,6 +309,8 @@ private:
 
 	std::vector<RegolithBody *> bodies_;
 	std::unordered_map<const RegolithBody *, Pose> poses_;
+	// each moon's planet, from its orbit_parent
+	std::unordered_map<const RegolithBody *, const RegolithBody *> parents_;
 	RegolithBody *dominant_ = nullptr;
 	RegolithBody *central_ = nullptr;
 	bool rotating_ = true;

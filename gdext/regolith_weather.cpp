@@ -142,11 +142,11 @@ RegolithBody *RegolithWeather::body() const {
 // here; the terrain grid is sampled on the worker.
 void RegolithWeather::start() {
 	if (RegolithBody *b = body()) {
-		// its seasons, hours and size: the body's own; the config may
-		// still say otherwise
+		// its seasons (a moon's from its planet's orbit), hours and
+		// size: the body's own; the config may still say otherwise
 		regolith::ClimateConfig fitted;
 		regolith::climate_preset(preset_.utf8().get_data(), fitted);
-		fitted.orbit = b->orbit_elements();
+		fitted.orbit = system()->orbit_round_sun(b);
 		fitted.rotation = b->rotation();
 		regolith::fit_climate_to_body(fitted, b->r_ref(), b->get_gm());
 		parsed_ = climate_config_from(config_, fitted);

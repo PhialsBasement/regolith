@@ -260,6 +260,8 @@ Any number of planets can share one `RegolithSystem`: the body
 without an orbit table named by `body` is the centre, and every
 other such body sits at its own orbit round the sun (its
 `preset`). The sun's direction and brightness follow the camera.
+A body with an orbit table (`orbit_path`) is a moon of the planet
+its `orbit_parent` names, or of the centre when that is empty.
 
 ## Terrain surfaces
 

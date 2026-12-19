@@ -61,8 +61,8 @@ public:
 
 	bool ensure_open();
 	double r_ref() const { return source_.r_ref(); }
-	// Centre (m, ICRF, relative to the central body) and the
-	// body-fixed axes as ICRF columns, at TT seconds p_t.
+	// Centre (m, ICRF; a moon's relative to its parent, else zero)
+	// and the body-fixed axes as ICRF columns, at TT seconds p_t.
 	void pose(double p_t, regolith::DVec3 &r_position, regolith::DVec3 &r_velocity, regolith::DVec3 r_axes[3]) const;
 	// A real body's spin, orbit and gravity in one go (Mercury,
 	// Venus, Earth, Moon, Mars, Phobos, Deimos, Vesta, Ceres);
@@ -125,6 +125,10 @@ public:
 	double get_gm() const { return gm_; }
 	void set_orbit_path(const String &p_v) { orbit_path_ = p_v; }
 	String get_orbit_path() const { return orbit_path_; }
+	// The planet (a body without an orbit table) this moon's
+	// table is relative to; empty: the central body.
+	void set_orbit_parent(const String &p_v) { orbit_parent_ = p_v; }
+	String get_orbit_parent() const { return orbit_parent_; }
 	void set_rotation_model(int p_v) { rotation_model_ = p_v; }
 	int get_rotation_model() const { return rotation_model_; }
 	void set_max_level(int p_v) { max_level_ = p_v; }
@@ -298,6 +302,7 @@ private:
 	String pack_path_;
 	String datum_path_;
 	String orbit_path_;
+	String orbit_parent_;
 	NodePath system_path_;
 	double gm_ = 4.282837e13;
 	int rotation_model_ = ROTATION_MARS_IAU;

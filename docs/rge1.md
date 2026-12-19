@@ -2,7 +2,8 @@
 
 A satellite's state relative to its parent, sampled at a fixed step. It is
 baked from JPL Horizons vectors by `regolith_bake orbit`. All values are
-little-endian.
+little-endian. The parent is the planet the body's `orbit_parent` names,
+or the system's central body when that is empty.
 
 ## Header (80 bytes)
 

@@ -301,6 +301,7 @@ void RegolithSystem::_ready() {
 	if (!central_) {
 		central_ = dominant_;
 	}
+	resolve_parents();
 	anchor_at_start();
 	if (manage_camera_) {
 		if (split_passes_) {
@@ -347,6 +348,13 @@ RegolithSystem::State RegolithSystem::body_state_at(const RegolithBody *p_body, 
 	State s;
 	DVec3 axes[3];
 	p_body->pose(p_t, s.x, s.v, axes);
+	// a moon of another planet: its table is relative to that planet
+	const RegolithBody *parent = parent_of(p_body);
+	if (parent && parent != central_) {
+		const State ps = body_state_at(parent, p_t);
+		s.x = s.x + ps.x;
+		s.v = s.v + ps.v;
+	}
 	// another planet: its own orbit round the sun, relative to
 	// the central body's
 	if (p_body != central_ && !p_body->has_orbit_table()) {
@@ -376,9 +384,10 @@ double RegolithSystem::soi_at(const RegolithBody *p_body, double p_t) const {
 		// a planet, about the sun: its mean distance
 		return p_body->orbit_elements().a[0] * AU * std::pow(gm / GM_SUN, 0.4);
 	}
-	// a moon, about the central body: its distance now
-	const double d = regolith::length(body_state_at(p_body, p_t).x - body_state_at(central_, p_t).x);
-	return d * std::pow(gm / std::max(central_->get_gm(), 1.0), 0.4);
+	// a moon, about its planet: its distance now
+	const RegolithBody *parent = parent_of(p_body);
+	const double d = regolith::length(body_state_at(p_body, p_t).x - body_state_at(parent, p_t).x);
+	return d * std::pow(gm / std::max(parent->get_gm(), 1.0), 0.4);
 }
 
 const RegolithBody *RegolithSystem::primary_at(const DVec3 &p_x, double p_t) const {
@@ -402,11 +411,9 @@ void RegolithSystem::update_poses() {
 	for (RegolithBody *b : bodies_) {
 		Pose &p = poses_[b];
 		b->pose(time_, p.position, p.velocity, p.axes);
-		if (b != central_ && !b->has_orbit_table()) {
-			const State s = body_state_at(b, time_);
-			p.position = s.x;
-			p.velocity = s.v;
-		}
+		const State s = body_state_at(b, time_);
+		p.position = s.x;
+		p.velocity = s.v;
 		DVec3 a[5][3];
 		DVec3 dummy_p, dummy_v;
 		for (int k = 0; k < 5; ++k) {
@@ -1024,9 +1031,43 @@ Array RegolithSystem::predict_path(const PackedFloat64Array &p_state, double p_t
 	return out;
 }
 
-// The body p_body orbits: the central planet for its moons, else the sun (null).
+// The body p_body orbits: a moon's planet, else the sun (null).
 const RegolithBody *RegolithSystem::parent_of(const RegolithBody *p_body) const {
-	return p_body && p_body != central_ && p_body->has_orbit_table() ? central_ : nullptr;
+	if (!p_body || p_body == central_ || !p_body->has_orbit_table()) {
+		return nullptr;
+	}
+	const auto it = parents_.find(p_body);
+	return it != parents_.end() ? it->second : central_;
+}
+
+void RegolithSystem::resolve_parents() {
+	parents_.clear();
+	for (const RegolithBody *b : bodies_) {
+		if (b != central_ && b->has_orbit_table()) {
+			parents_[b] = named_parent(b);
+		}
+	}
+}
+
+// p_moon's orbit_parent; the central body when it names none, or
+// names no planet of this system.
+const RegolithBody *RegolithSystem::named_parent(const RegolithBody *p_moon) const {
+	const String name = p_moon->get_orbit_parent();
+	if (name.is_empty()) {
+		return central_;
+	}
+	const RegolithBody *p = find_body(name);
+	if (!p || p->has_orbit_table()) {
+		ERR_PRINT("RegolithBody " + String(p_moon->get_name()) + ": orbit_parent " + name +
+				" is no planet of this system; it orbits " + body_name(central_));
+		return central_;
+	}
+	return p;
+}
+
+const regolith::OrbitElements &RegolithSystem::orbit_round_sun(const RegolithBody *p_body) const {
+	const RegolithBody *parent = parent_of(p_body);
+	return parent ? parent->orbit_elements() : p_body->orbit_elements();
 }
 
 String RegolithSystem::body_name(const RegolithBody *p_body) {
@@ -1528,9 +1569,9 @@ DVec3 RegolithSystem::sun_in_body(const RegolithBody *p_body) const {
 }
 
 DVec3 RegolithSystem::sun_in_body_at(const RegolithBody *p_body, double p_t) const {
-	DVec3 position, velocity, axes[3];
-	p_body->pose(p_t, position, velocity, axes);
-	return sun_in_axes(central_heliocentric(p_t), position, axes, AU);
+	DVec3 dummy_p, dummy_v, axes[3];
+	p_body->pose(p_t, dummy_p, dummy_v, axes);
+	return sun_in_axes(central_heliocentric(p_t), body_state_at(p_body, p_t).x, axes, AU);
 }
 
 double RegolithSystem::get_local_solar_time(const Vector3 &p_pos, const String &p_body) const {

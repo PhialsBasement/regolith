@@ -376,6 +376,8 @@ void RegolithBody::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_gm"), &RegolithBody::get_gm);
 	ClassDB::bind_method(D_METHOD("set_orbit_path", "path"), &RegolithBody::set_orbit_path);
 	ClassDB::bind_method(D_METHOD("get_orbit_path"), &RegolithBody::get_orbit_path);
+	ClassDB::bind_method(D_METHOD("set_orbit_parent", "name"), &RegolithBody::set_orbit_parent);
+	ClassDB::bind_method(D_METHOD("get_orbit_parent"), &RegolithBody::get_orbit_parent);
 	ClassDB::bind_method(D_METHOD("set_rotation_model", "model"), &RegolithBody::set_rotation_model);
 	ClassDB::bind_method(D_METHOD("get_rotation_model"), &RegolithBody::get_rotation_model);
 	ClassDB::bind_method(D_METHOD("set_j2", "j2"), &RegolithBody::set_j2);
@@ -447,6 +449,7 @@ void RegolithBody::_bind_methods() {
 	}
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gm"), "set_gm", "get_gm");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "orbit_path", PROPERTY_HINT_FILE, "*.rge"), "set_orbit_path", "get_orbit_path");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "orbit_parent"), "set_orbit_parent", "get_orbit_parent");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "rotation_model", PROPERTY_HINT_ENUM, "IAU,Synchronous"), "set_rotation_model",
 			"get_rotation_model");
 	ADD_GROUP("Rotation (IAU)", "");
