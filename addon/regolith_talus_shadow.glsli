@@ -1,0 +1,59 @@
+// This Source Code Form is subject to the terms of the
+// Mozilla Public License, v. 2.0. If a copy of the MPL was
+// not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// What the screen passes of the sun's virtual shadow map share (page
+// marking and projection, in the camera's view): the depth on screen,
+// Talus's or Godot's, and the clipmap level a point there falls in.
+
+#include "regolith_talus_common.glsli"
+
+// Godot's depth after its prepass
+layout(set = 1, binding = 0) uniform sampler2D scene_depth;
+
+// The clipmap levels are counted in centimetres
+const float CLIPMAP_UNITS_PER_METRE = 100.0;
+
+// the depth at p_pixel: Talus's or Godot's, the nearer (reverse-z); 0 is the sky
+float screen_depth(ivec2 p_pixel) {
+	float godot = texelFetch(scene_depth, p_pixel, 0).r;
+	uint64_t talus = imageLoad(vis_image, p_pixel).x;
+	return max(godot, uintBitsToFloat(uint(talus >> 32)));
+}
+
+// the view position under pixel centre p_pixel at depth p_depth
+vec3 view_position(vec2 p_pixel, float p_depth) {
+	vec2 ndc = p_pixel * params.viewport.zw * 2.0 - 1.0;
+	vec4 h = params.inv_proj * vec4(ndc, p_depth, 1.0);
+	return h.xyz / h.w;
+}
+
+vec3 to_light(vec3 p_view) {
+	return (shadow.view_to_light * vec4(p_view, 0.0)).xyz;
+}
+
+uint level_count() {
+	return uint(shadow.clipmap.y);
+}
+
+// The level whose texels match the pixel footprint at p_view, from the
+// distance to the camera (biased), or level_count() past the last.
+uint clipmap_level(vec3 p_view) {
+	float absolute = log2(length(p_view) * CLIPMAP_UNITS_PER_METRE) + shadow.clipmap.z;
+	int index = max(0, int(floor(absolute)) - int(shadow.clipmap.x));
+	return min(uint(index), level_count());
+}
+
+// p_light's place in level p_level: uv (0..1 across the level), and depth
+vec3 level_uvz(uint p_level, vec3 p_light) {
+	vec4 clip = shadow_views[p_level].proj * vec4(p_light, 1.0);
+	return vec3(clip.xy * 0.5 + 0.5, clip.z);
+}
+
+bool inside_level(vec2 p_uv) {
+	return all(greaterThanEqual(p_uv, vec2(0.0))) && all(lessThan(p_uv, vec2(1.0)));
+}
+
+uint page_at(uint p_level, vec2 p_uv) {
+	return page_index(p_level, uvec2(p_uv * float(VSM_PAGES_XY)));
+}

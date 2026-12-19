@@ -15,12 +15,17 @@ Applied in order to the `4.7.2-stable` tag:
 | `0003` GPU profiling and terrain support | `motion_vectors_rigid` (a vertex shader runs once per frame instead of twice for motion vectors), `IN_DEPTH_PREPASS` (shaders skip shading in depth-only passes), and an opt-in GPU section profiler (`profile_clock`, `profile_add`; free unless `GODOT_SECTION_PROFILE` is set) |
 | `0004` billboards in double precision | billboard materials (Label3D, Sprite3D) keep the renderer's emulated-double origin, so a label on a body far from the render origin stays put instead of jumping by kilometres |
 | `0005` 64-bit atomics | requests `VK_KHR_shader_atomic_int64` and `VK_EXT_shader_image_atomic_int64` when the GPU has them, and reports `RenderingDevice.SUPPORTS_IMAGE_ATOMIC_64_BIT`, so a compute shader can `imageAtomicMax` a 64-bit value on an `R64_UINT` image (a compute rasteriser's depth and triangle id in one write) |
+| `0006` screen shadow mask | a compositor effect can shadow a directional light: Godot multiplies that light's shadow by an R8 texture the effect puts in the render buffers (context `screen_shadow`, name `light_` and the light's RID id, from `Light3D.get_light_rid()`) |
+| `0007` SDFGI voxelize callback | a compositor effect of type `EFFECT_CALLBACK_TYPE_SDFGI_VOXELIZE` runs for each region SDFGI voxelizes, with `RenderSceneData.get_sdfgi_region()` describing it, so geometry the effect draws itself counts in global illumination |
 
 Regolith's terrain shaders depend on the first three. Together they're
 the difference between a smooth frame rate and a slideshow. The fourth
 matters to any game with labels on a second planet. The fifth is for
 the foliage renderer's compute rasteriser; without it (or on a GPU
 without the extensions) the feature reports false.
+
+The sixth and seventh are for the foliage renderer too. Both are hooks
+that do nothing until an effect uses them.
 
 ## Build it
 

@@ -1,0 +1,248 @@
+From: PhialsBasement <155454343+PhialsBasement@users.noreply.github.com>
+Subject: [PATCH] SDFGI voxelize compositor callback
+
+Geometry drawn by a compositor effect (a GPU-driven renderer) is
+missing from SDFGI, which voxelizes only the scene's static meshes, so
+global illumination ignores it: a forest floor under such a canopy is
+lit as open sky. A new callback type, EFFECT_CALLBACK_TYPE_SDFGI_VOXELIZE,
+runs for each region SDFGI voxelizes, between its own voxelization and
+the signed distance field built from the voxels, and
+RenderSceneData.get_sdfgi_region describes the region and its voxel
+images so the effect can write its geometry there the same way. With
+no such effect nothing changes.
+---
+diff --git a/doc/classes/CompositorEffect.xml b/doc/classes/CompositorEffect.xml
+index a2b5f0f..d888f54 100644
+--- a/doc/classes/CompositorEffect.xml
++++ b/doc/classes/CompositorEffect.xml
+@@ -89,7 +89,10 @@
+ 		<constant name="EFFECT_CALLBACK_TYPE_POST_TRANSPARENT" value="4" enum="EffectCallbackType">
+ 			The callback is called after our transparent rendering pass, but before any built-in post-processing effects and output to our render target.
+ 		</constant>
+-		<constant name="EFFECT_CALLBACK_TYPE_MAX" value="5" enum="EffectCallbackType">
++		<constant name="EFFECT_CALLBACK_TYPE_SDFGI_VOXELIZE" value="5" enum="EffectCallbackType">
++			The callback is called for each region SDFGI voxelizes, after it voxelizes the scene's static meshes and before it builds the signed distance field from the voxels. [method RenderSceneData.get_sdfgi_region] describes the region and its voxel images, so the effect can add its own geometry. Only called with the Forward+ renderer.
++		</constant>
++		<constant name="EFFECT_CALLBACK_TYPE_MAX" value="6" enum="EffectCallbackType">
+ 			Represents the size of the [enum EffectCallbackType] enum.
+ 		</constant>
+ 	</constants>
+diff --git a/doc/classes/RenderSceneData.xml b/doc/classes/RenderSceneData.xml
+index b412b83..affaff7 100644
+--- a/doc/classes/RenderSceneData.xml
++++ b/doc/classes/RenderSceneData.xml
+@@ -24,6 +24,12 @@
+ 				[b]Note:[/b] If more than one view is rendered, this will return a centered transform.
+ 			</description>
+ 		</method>
++		<method name="get_sdfgi_region" qualifiers="const">
++			<return type="Dictionary" />
++			<description>
++				In a [constant CompositorEffect.EFFECT_CALLBACK_TYPE_SDFGI_VOXELIZE] callback, the region SDFGI is voxelizing; empty otherwise. [code]from[/code] and [code]size[/code] ([Vector3i]) are its voxels in the cascade's images, [code]bounds[/code] ([AABB]) its place in the world and [code]cell_size[/code] the voxel size. [code]albedo[/code] (R16UI: a solid bit, then RGB 5:5:5), [code]emission[/code] (R32UI, RGBE 9995), [code]emission_aniso[/code] (R32UI, six 5-bit weights) and [code]geom_facing[/code] (R32UI, one bit per facing axis, OR-ed) are the voxel images' [RID]s, written the way SDFGI's own voxelization writes them.
++			</description>
++		</method>
+ 		<method name="get_uniform_buffer" qualifiers="const">
+ 			<return type="RID" />
+ 			<description>
+diff --git a/doc/classes/RenderingServer.xml b/doc/classes/RenderingServer.xml
+index 5f8cb39..08259d2 100644
+--- a/doc/classes/RenderingServer.xml
++++ b/doc/classes/RenderingServer.xml
+@@ -5680,6 +5680,9 @@
+ 		<constant name="COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT" value="4" enum="CompositorEffectCallbackType">
+ 			The callback is called after our transparent rendering pass, but before any built-in post-processing effects and output to our render target.
+ 		</constant>
++		<constant name="COMPOSITOR_EFFECT_CALLBACK_TYPE_SDFGI_VOXELIZE" value="5" enum="CompositorEffectCallbackType">
++			The callback is called for each region SDFGI voxelizes, after it voxelizes the scene's static meshes and before it builds the signed distance field from the voxels.
++		</constant>
+ 		<constant name="COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY" value="-1" enum="CompositorEffectCallbackType">
+ 		</constant>
+ 		<constant name="ENV_BG_CLEAR_COLOR" value="0" enum="EnvironmentBG">
+diff --git a/scene/resources/compositor.cpp b/scene/resources/compositor.cpp
+index c189064..a7dfe84 100644
+--- a/scene/resources/compositor.cpp
++++ b/scene/resources/compositor.cpp
+@@ -43,7 +43,7 @@ void CompositorEffect::_bind_methods() {
+ 
+ 	ClassDB::bind_method(D_METHOD("set_effect_callback_type", "effect_callback_type"), &CompositorEffect::set_effect_callback_type);
+ 	ClassDB::bind_method(D_METHOD("get_effect_callback_type"), &CompositorEffect::get_effect_callback_type);
+-	ADD_PROPERTY(PropertyInfo(Variant::INT, "effect_callback_type", PROPERTY_HINT_ENUM, "Pre Opaque,Post Opaque,Post Sky,Pre Transparent,Post Transparent"), "set_effect_callback_type", "get_effect_callback_type");
++	ADD_PROPERTY(PropertyInfo(Variant::INT, "effect_callback_type", PROPERTY_HINT_ENUM, "Pre Opaque,Post Opaque,Post Sky,Pre Transparent,Post Transparent,SDFGI Voxelize"), "set_effect_callback_type", "get_effect_callback_type");
+ 
+ 	ClassDB::bind_method(D_METHOD("set_access_resolved_color", "enable"), &CompositorEffect::set_access_resolved_color);
+ 	ClassDB::bind_method(D_METHOD("get_access_resolved_color"), &CompositorEffect::get_access_resolved_color);
+@@ -70,6 +70,7 @@ void CompositorEffect::_bind_methods() {
+ 	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_POST_SKY)
+ 	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT)
+ 	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_POST_TRANSPARENT)
++	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_SDFGI_VOXELIZE)
+ 	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_MAX)
+ 
+ 	GDVIRTUAL_BIND(_render_callback, "effect_callback_type", "render_data");
+diff --git a/scene/resources/compositor.h b/scene/resources/compositor.h
+index 648be5a..84539e5 100644
+--- a/scene/resources/compositor.h
++++ b/scene/resources/compositor.h
+@@ -46,6 +46,7 @@ public:
+ 		EFFECT_CALLBACK_TYPE_POST_SKY,
+ 		EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT,
+ 		EFFECT_CALLBACK_TYPE_POST_TRANSPARENT,
++		EFFECT_CALLBACK_TYPE_SDFGI_VOXELIZE,
+ 		EFFECT_CALLBACK_TYPE_MAX
+ 	};
+ 
+diff --git a/servers/rendering/renderer_rd/environment/gi.cpp b/servers/rendering/renderer_rd/environment/gi.cpp
+index e6534cd..6e7456d 100644
+--- a/servers/rendering/renderer_rd/environment/gi.cpp
++++ b/servers/rendering/renderer_rd/environment/gi.cpp
+@@ -2058,7 +2058,7 @@ void GI::SDFGI::pre_process_gi(const Transform3D &p_transform, RenderDataRD *p_r
+ 	}
+ }
+ 
+-void GI::SDFGI::render_region(Ref<RenderSceneBuffersRD> p_render_buffers, int p_region, const PagedArray<RenderGeometryInstance *> &p_instances, float p_exposure_normalization) {
++void GI::SDFGI::render_region(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, int p_region, const PagedArray<RenderGeometryInstance *> &p_instances, float p_exposure_normalization) {
+ 	//print_line("rendering region " + itos(p_region));
+ 	ERR_FAIL_COND(p_render_buffers.is_null()); // we wouldn't be here if this failed but...
+ 	AABB bounds;
+@@ -2081,6 +2081,18 @@ void GI::SDFGI::render_region(Ref<RenderSceneBuffersRD> p_render_buffers, int p_
+ 	//print_line("rendering cascade " + itos(p_region) + " objects: " + itos(p_cull_count) + " bounds: " + bounds + " from: " + from + " size: " + size + " cell size: " + rtos(cascades[cascade].cell_size));
+ 	RendererSceneRenderRD::get_singleton()->_render_sdfgi(p_render_buffers, from, size, bounds, p_instances, render_albedo, render_emission, render_emission_aniso, render_geom_facing, p_exposure_normalization);
+ 
++	// what compositor effects voxelize into the same region, as SDFGI's own pass does
++	Dictionary region;
++	region["from"] = from; // voxels, within the cascade's images
++	region["size"] = size;
++	region["bounds"] = bounds; // the region in the world
++	region["cell_size"] = cascades[cascade].cell_size;
++	region["albedo"] = render_albedo; // R16UI: solid bit, then RGB 5:5:5
++	region["emission"] = render_emission; // R32UI: RGBE 9995
++	region["emission_aniso"] = render_emission_aniso; // R32UI: 6 x 5 bits
++	region["geom_facing"] = render_geom_facing; // R32UI: a bit per facing axis, OR-ed
++	RendererSceneRenderRD::get_singleton()->process_sdfgi_voxelize_effects(p_render_data, region);
++
+ 	if (cascade_next != cascade) {
+ 		RD::get_singleton()->draw_command_begin_label("SDFGI Pre-Process Cascade");
+ 
+diff --git a/servers/rendering/renderer_rd/environment/gi.h b/servers/rendering/renderer_rd/environment/gi.h
+index 20033a3..bb2b339 100644
+--- a/servers/rendering/renderer_rd/environment/gi.h
++++ b/servers/rendering/renderer_rd/environment/gi.h
+@@ -701,7 +701,7 @@ public:
+ 		void debug_probes(RID p_framebuffer, const uint32_t p_view_count, const Projection *p_camera_with_transforms);
+ 
+ 		void pre_process_gi(const Transform3D &p_transform, RenderDataRD *p_render_data);
+-		void render_region(Ref<RenderSceneBuffersRD> p_render_buffers, int p_region, const PagedArray<RenderGeometryInstance *> &p_instances, float p_exposure_normalization);
++		void render_region(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, int p_region, const PagedArray<RenderGeometryInstance *> &p_instances, float p_exposure_normalization);
+ 		void render_static_lights(RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_cascade_count, const uint32_t *p_cascade_indices, const PagedArray<RID> *p_positional_light_cull_result);
+ 	};
+ 
+diff --git a/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp b/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
+index 79117f7..ec3ae3a 100644
+--- a/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
++++ b/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
+@@ -1542,7 +1542,7 @@ void RenderForwardClustered::_update_sdfgi(RenderDataRD *p_render_data) {
+ 			exposure_normalization = RSG::camera_attributes->camera_attributes_get_exposure_normalization_factor(p_render_data->camera_attributes);
+ 		}
+ 		for (int i = 0; i < p_render_data->render_sdfgi_region_count; i++) {
+-			sdfgi->render_region(rb, p_render_data->render_sdfgi_regions[i].region, p_render_data->render_sdfgi_regions[i].instances, exposure_normalization);
++			sdfgi->render_region(p_render_data, rb, p_render_data->render_sdfgi_regions[i].region, p_render_data->render_sdfgi_regions[i].instances, exposure_normalization);
+ 		}
+ 		if (p_render_data->sdfgi_update_data->update_static) {
+ 			sdfgi->render_static_lights(p_render_data, rb, p_render_data->sdfgi_update_data->static_cascade_count, p_render_data->sdfgi_update_data->static_cascade_indices, p_render_data->sdfgi_update_data->static_positional_lights);
+diff --git a/servers/rendering/renderer_rd/renderer_scene_render_rd.cpp b/servers/rendering/renderer_rd/renderer_scene_render_rd.cpp
+index fb4d422..0416c3b 100644
+--- a/servers/rendering/renderer_rd/renderer_scene_render_rd.cpp
++++ b/servers/rendering/renderer_rd/renderer_scene_render_rd.cpp
+@@ -317,6 +317,15 @@ void RendererSceneRenderRD::_process_compositor_effects(RSE::CompositorEffectCal
+ 	}
+ }
+ 
++void RendererSceneRenderRD::process_sdfgi_voxelize_effects(const RenderDataRD *p_render_data, const Dictionary &p_region) {
++	if (!p_render_data || !p_render_data->scene_data || !_has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_SDFGI_VOXELIZE, p_render_data)) {
++		return;
++	}
++	p_render_data->scene_data->sdfgi_region = p_region;
++	_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_SDFGI_VOXELIZE, p_render_data);
++	p_render_data->scene_data->sdfgi_region = Dictionary();
++}
++
+ void RendererSceneRenderRD::_render_buffers_ensure_screen_texture(const RenderDataRD *p_render_data) {
+ 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+ 	ERR_FAIL_COND(rb.is_null());
+diff --git a/servers/rendering/renderer_rd/renderer_scene_render_rd.h b/servers/rendering/renderer_rd/renderer_scene_render_rd.h
+index 5c13984..c8efad8 100644
+--- a/servers/rendering/renderer_rd/renderer_scene_render_rd.h
++++ b/servers/rendering/renderer_rd/renderer_scene_render_rd.h
+@@ -172,6 +172,11 @@ private:
+ 	bool volumetric_fog_filter_active = true;
+ 
+ public:
++	// Runs the SDFGI voxelize compositor effects for one region (p_region:
++	// see RenderSceneData.get_sdfgi_region), between SDFGI's own voxelization
++	// and the SDF built from it.
++	void process_sdfgi_voxelize_effects(const RenderDataRD *p_render_data, const Dictionary &p_region);
++
+ 	static RendererSceneRenderRD *get_singleton() { return singleton; }
+ 
+ 	/* LIGHTING */
+diff --git a/servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h b/servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h
+index 85a9a1e..f14fc05 100644
+--- a/servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h
++++ b/servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h
+@@ -53,6 +53,10 @@ public:
+ 	// For billboards to cast correct shadows.
+ 	Transform3D main_cam_transform;
+ 
++	// Set only while SDFGI voxelize compositor effects run.
++	Dictionary sdfgi_region;
++	virtual Dictionary get_sdfgi_region() const override { return sdfgi_region; }
++
+ 	// For stereo rendering
+ 	uint32_t view_count = 1;
+ 	Vector3 view_eye_offset[RendererSceneRender::MAX_RENDER_VIEWS];
+diff --git a/servers/rendering/rendering_server.cpp b/servers/rendering/rendering_server.cpp
+index 8a5b267..90a0a70 100644
+--- a/servers/rendering/rendering_server.cpp
++++ b/servers/rendering/rendering_server.cpp
+@@ -3049,6 +3049,7 @@ void RenderingServer::_bind_methods() {
+ 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_SKY);
+ 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT);
+ 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT);
++	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_SDFGI_VOXELIZE);
+ 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY);
+ 
+ 	/* COMPOSITOR */
+diff --git a/servers/rendering/rendering_server_enums.h b/servers/rendering/rendering_server_enums.h
+index 47d4dbf..d75c32a 100644
+--- a/servers/rendering/rendering_server_enums.h
++++ b/servers/rendering/rendering_server_enums.h
+@@ -631,6 +631,7 @@ enum CompositorEffectCallbackType {
+ 	COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_SKY,
+ 	COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT,
+ 	COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT,
++	COMPOSITOR_EFFECT_CALLBACK_TYPE_SDFGI_VOXELIZE,
+ 	COMPOSITOR_EFFECT_CALLBACK_TYPE_MAX,
+ 	COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY = -1,
+ };
+diff --git a/servers/rendering/storage/render_scene_data.cpp b/servers/rendering/storage/render_scene_data.cpp
+index 0140fd3..6ff1fe3 100644
+--- a/servers/rendering/storage/render_scene_data.cpp
++++ b/servers/rendering/storage/render_scene_data.cpp
+@@ -41,4 +41,5 @@ void RenderSceneData::_bind_methods() {
+ 	ClassDB::bind_method(D_METHOD("get_view_projection", "view"), &RenderSceneData::get_view_projection);
+ 
+ 	ClassDB::bind_method(D_METHOD("get_uniform_buffer"), &RenderSceneData::get_uniform_buffer);
++	ClassDB::bind_method(D_METHOD("get_sdfgi_region"), &RenderSceneData::get_sdfgi_region);
+ }
+diff --git a/servers/rendering/storage/render_scene_data.h b/servers/rendering/storage/render_scene_data.h
+index 583d5bf..b60579f 100644
+--- a/servers/rendering/storage/render_scene_data.h
++++ b/servers/rendering/storage/render_scene_data.h
+@@ -47,4 +47,7 @@ public:
+ 	virtual Projection get_view_projection(uint32_t p_view) const = 0;
+ 
+ 	virtual RID get_uniform_buffer() const = 0;
++
++	// In an SDFGI voxelize callback, the region being voxelized; empty otherwise.
++	virtual Dictionary get_sdfgi_region() const { return Dictionary(); }
+ };

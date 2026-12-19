@@ -80,6 +80,9 @@ add_library(regolith_core STATIC
 	core/src/synth.cpp
 	core/src/talus_build.cpp
 	core/src/talus_file.cpp
+	core/src/talus_hierarchy.cpp
+	core/src/talus_raytrace.cpp
+	core/src/talus_voxel.cpp
 	core/src/tile_loader.cpp
 	core/src/volume_edits.cpp
 )
@@ -161,6 +164,11 @@ if(REGOLITH_BUILD_GDEXTENSION)
 		gdext/rd_util.cpp
 		gdext/regolith_clouds.cpp
 		gdext/regolith_talus.cpp
+		gdext/talus_materials.cpp
+		gdext/talus_material_passes.cpp
+		gdext/talus_baker.cpp
+		gdext/talus_renderer.cpp
+		gdext/talus_shadows.cpp
 		gdext/regolith_editor.cpp
 		gdext/regolith_engine.cpp
 		gdext/regolith_volume.cpp
@@ -189,8 +197,14 @@ if(REGOLITH_BUILD_GDEXTENSION)
 			regolith_air_common.glsli regolith_air_transmittance.glsl regolith_air_multiscatter.glsl
 			regolith_air_skyview.glsl regolith_air_aerial.glsl regolith_air_composite.glsl
 			regolith_air_ambient.glsl regolith_air_irradiance.glsl regolith_sky_objects.glsli
-			regolith_talus_common.glsli regolith_talus_clear.glsl regolith_talus_pyramid.glsl regolith_talus_cull.glsl
-			regolith_talus_raster.glsl regolith_talus_shade.glsl
+			regolith_talus_common.glsli regolith_talus_clear.glsl regolith_talus_pyramid.glsl regolith_talus_walk_args.glsl regolith_talus_cull.glsl
+			regolith_talus_raster.glsl regolith_talus_hardware.glsl regolith_talus_resolve.glsl regolith_talus_finish.glsl
+			regolith_talus_offset.glsli regolith_talus_post.glsl regolith_talus_raster_args.glsl regolith_talus_raster_kind.glsli
+			regolith_talus_shadow.glsli regolith_talus_shadow_clear.glsl regolith_talus_shadow_mark.glsl
+			regolith_talus_shadow_allocate.glsl regolith_talus_shadow_page_mips.glsl
+			regolith_talus_shadow_project.glsl regolith_talus_shadow_hzb.glsl regolith_talus_shadow_receivers.glsl
+			regolith_talus_instances.glsl
+			regolith_talus_depth.glsl
 			regolith_stars.res regolith_milkyway.res)
 		configure_file(addon/${f} "${REGOLITH_ADDON_DIR}/${f}" COPYONLY)
 	endforeach()

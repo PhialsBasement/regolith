@@ -1,0 +1,14 @@
+// This Source Code Form is subject to the terms of the
+// Mozilla Public License, v. 2.0. If a copy of the MPL was
+// not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Where material p_material's vertex() moves a vertex (its frame's). Talus
+// compiles each mesh's own in place of this file (talus_materials'
+// offset_glsl); this one, for a mesh whose materials move nothing, leaves it.
+// the raster compiled with this file draws the clusters whose vertex()
+// runs, or, as this one, the others
+const bool PROGRAMMABLE_RASTER = false;
+
+vec3 talus_material_offset(uint p_material, vec3 p_vertex, vec3 p_normal, vec4 p_color, vec2 p_uv, vec2 p_uv2, vec3 p_node, float p_time) {
+	return p_vertex;
+}

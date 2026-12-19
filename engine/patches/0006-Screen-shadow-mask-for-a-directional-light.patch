@@ -1,0 +1,217 @@
+From: PhialsBasement <155454343+PhialsBasement@users.noreply.github.com>
+Subject: [PATCH] Screen shadow mask for a directional light
+
+A compositor effect that renders its own shadows (a GPU-driven renderer
+drawing after Godot's depth prepass) needs Godot's lit pass to see
+them. The effect adds an R8 texture at the internal size to the render
+buffers, in context "screen_shadow" named "light_<light RID id>"; the
+forward clustered renderer then multiplies that light's shadow by it
+per pixel. At most one directional light takes a mask, single view
+only; without one a white texture is bound and nothing changes.
+Light3D.get_light_rid returns the RID the mask is named for.
+---
+diff --git a/doc/classes/Light3D.xml b/doc/classes/Light3D.xml
+index e8905ae..2ce8058 100644
+--- a/doc/classes/Light3D.xml
++++ b/doc/classes/Light3D.xml
+@@ -12,6 +12,12 @@
+ 		<link title="Third Person Shooter (TPS) Demo">https://godotengine.org/asset-library/asset/2710</link>
+ 	</tutorials>
+ 	<methods>
++		<method name="get_light_rid" qualifiers="const">
++			<return type="RID" />
++			<description>
++				Returns the light's [RID] in the [RenderingServer]. A compositor effect names a screen shadow mask for it: a texture in the render buffers' context [code]"screen_shadow"[/code] named [code]"light_"[/code] and this RID's id, which the Forward+ renderer multiplies this light's shadow by.
++			</description>
++		</method>
+ 		<method name="get_correlated_color" qualifiers="const">
+ 			<return type="Color" />
+ 			<description>
+diff --git a/scene/3d/light_3d.cpp b/scene/3d/light_3d.cpp
+index 8dccf8b..d0e9df4 100644
+--- a/scene/3d/light_3d.cpp
++++ b/scene/3d/light_3d.cpp
+@@ -146,6 +146,10 @@ void Light3D::set_shadow_reverse_cull_face(bool p_enable) {
+ 	RS::get_singleton()->light_set_reverse_cull_face_mode(light, reverse_cull);
+ }
+ 
++RID Light3D::get_light_rid() const {
++	return light;
++}
++
+ bool Light3D::get_shadow_reverse_cull_face() const {
+ 	return reverse_cull;
+ }
+@@ -380,6 +384,7 @@ void Light3D::_bind_methods() {
+ 
+ 	ClassDB::bind_method(D_METHOD("set_shadow_reverse_cull_face", "enable"), &Light3D::set_shadow_reverse_cull_face);
+ 	ClassDB::bind_method(D_METHOD("get_shadow_reverse_cull_face"), &Light3D::get_shadow_reverse_cull_face);
++	ClassDB::bind_method(D_METHOD("get_light_rid"), &Light3D::get_light_rid);
+ 
+ 	ClassDB::bind_method(D_METHOD("set_shadow_caster_mask", "caster_mask"), &Light3D::set_shadow_caster_mask);
+ 	ClassDB::bind_method(D_METHOD("get_shadow_caster_mask"), &Light3D::get_shadow_caster_mask);
+diff --git a/scene/3d/light_3d.h b/scene/3d/light_3d.h
+index 224aece..2f935d4 100644
+--- a/scene/3d/light_3d.h
++++ b/scene/3d/light_3d.h
+@@ -135,6 +135,9 @@ public:
+ 	void set_shadow_reverse_cull_face(bool p_enable);
+ 	bool get_shadow_reverse_cull_face() const;
+ 
++	// the RenderingServer light, as a screen shadow mask is named for it
++	RID get_light_rid() const;
++
+ 	void set_shadow_caster_mask(uint32_t p_caster_mask);
+ 	uint32_t get_shadow_caster_mask() const;
+ 
+diff --git a/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp b/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
+index 401a886..79117f7 100644
+--- a/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
++++ b/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
+@@ -4134,6 +4134,15 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
+ 		u.append_id(texture);
+ 		uniforms.push_back(u);
+ 	}
++	{
++		RD::Uniform u;
++		u.binding = 37;
++		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
++		// only the light buffers of this render's own view carry the mask
++		RID mask = rb.is_valid() ? light_storage->get_screen_shadow_mask() : RID();
++		u.append_id(mask.is_valid() ? mask : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE));
++		uniforms.push_back(u);
++	}
+ 
+ 	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, RENDER_PASS_UNIFORM_SET, uniforms);
+ }
+diff --git a/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl b/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl
+index 47969a0..bb91318 100644
+--- a/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl
++++ b/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl
+@@ -2736,6 +2736,10 @@ void fragment_shader(in SceneData scene_data) {
+ 			}
+ 
+ 			shadow = mix(1.0, shadow, directional_lights.data[i].shadow_opacity);
++			// a compositor effect's shadow, whether or not the light casts Godot's own
++			if (directional_lights.data[i].screen_shadow != 0u) {
++				shadow *= texelFetch(sampler2D(screen_shadow_mask, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r;
++			}
+ #endif
+ 
+ 			blur_shadow(shadow);
+diff --git a/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered_inc.glsl b/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered_inc.glsl
+index e2dc91c..a518cbb 100644
+--- a/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered_inc.glsl
++++ b/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered_inc.glsl
+@@ -569,6 +569,9 @@ layout(set = 1, binding = 35) uniform texture2D ssr_buffer;
+ layout(set = 1, binding = 36) uniform texture2D ssr_mip_level_buffer;
+ #endif // USE_MULTIVIEW
+ 
++// a directional light's shadow from a compositor effect, one view only: white when none
++layout(set = 1, binding = 37) uniform texture2D screen_shadow_mask;
++
+ #endif
+ 
+ vec4 normal_roughness_compatibility(vec4 p_normal_roughness) {
+diff --git a/servers/rendering/renderer_rd/shaders/light_data_inc.glsl b/servers/rendering/renderer_rd/shaders/light_data_inc.glsl
+index e6bfa9f..6f90b26 100644
+--- a/servers/rendering/renderer_rd/shaders/light_data_inc.glsl
++++ b/servers/rendering/renderer_rd/shaders/light_data_inc.glsl
+@@ -72,7 +72,8 @@ struct DirectionalLightData {
+ 	float shadow_opacity;
+ 	float fade_from;
+ 	float fade_to;
+-	uvec2 pad;
++	uint screen_shadow; // 1: its shadow is multiplied by the screen shadow mask
++	uint pad;
+ 	uint bake_mode;
+ 	float volumetric_fog_energy;
+ 	vec4 shadow_bias;
+diff --git a/servers/rendering/renderer_rd/storage_rd/light_storage.cpp b/servers/rendering/renderer_rd/storage_rd/light_storage.cpp
+index 48ec434..8394630 100644
+--- a/servers/rendering/renderer_rd/storage_rd/light_storage.cpp
++++ b/servers/rendering/renderer_rd/storage_rd/light_storage.cpp
+@@ -711,6 +711,28 @@ void LightStorage::set_max_lights(const uint32_t p_max_lights) {
+ 	directional_light_buffer = RD::get_singleton()->uniform_buffer_create(directional_light_buffer_size);
+ }
+ 
++// A screen shadow mask is a texture a compositor effect adds to the render
++// buffers, in context "screen_shadow" named "light_" and the light's RID id:
++// R8, the internal size, one view. The light's shadow is multiplied by it.
++RID LightStorage::_find_screen_shadow_mask(const RenderDataRD *p_render_data, RID p_light) const {
++	if (!p_render_data || p_render_data->render_buffers.is_null()) {
++		return RID();
++	}
++	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
++	const StringName context = SNAME("screen_shadow");
++	const StringName name = vformat("light_%d", p_light.get_id());
++	if (rb->get_view_count() != 1 || !rb->has_texture(context, name)) {
++		return RID();
++	}
++	const RD::TextureFormat format = rb->get_texture_format(context, name);
++	if (format.width != uint32_t(rb->get_internal_size().x) || format.height != uint32_t(rb->get_internal_size().y) ||
++			format.array_layers != 1 || format.texture_type != RD::TEXTURE_TYPE_2D) {
++		WARN_PRINT_ONCE("A screen shadow mask must be 2D, one layer, at the render buffers' internal size; it is ignored.");
++		return RID();
++	}
++	return rb->get_texture(context, name);
++}
++
+ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const PagedArray<RID> &p_lights, const Transform3D &p_camera_transform, RID p_shadow_atlas, bool p_using_shadows, uint32_t &r_directional_light_count, uint32_t &r_positional_light_count, bool &r_directional_light_soft_shadows) {
+ 	ForwardIDStorage *forward_id_storage = ForwardIDStorage::get_singleton();
+ 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+@@ -725,6 +747,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
+ 	area_light_count = 0;
+ 
+ 	r_directional_light_soft_shadows = false;
++	screen_shadow_mask = RID();
+ 
+ 	for (int i = 0; i < (int)p_lights.size(); i++) {
+ 		LightInstance *light_instance = light_instance_owner.get_or_null(p_lights[i]);
+@@ -743,6 +766,13 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
+ 
+ 				DirectionalLightData &light_data = directional_lights[r_directional_light_count];
+ 
++				// One directional light at most is shaded with a screen shadow mask.
++				light_data.screen_shadow = 0;
++				if (screen_shadow_mask.is_null()) {
++					screen_shadow_mask = _find_screen_shadow_mask(p_render_data, light_instance->light);
++					light_data.screen_shadow = screen_shadow_mask.is_valid() ? 1 : 0;
++				}
++
+ 				Transform3D light_transform = light_instance->transform;
+ 
+ 				Vector3 direction = inverse_transform.basis.xform(light_transform.basis.xform(Vector3(0, 0, 1))).normalized();
+diff --git a/servers/rendering/renderer_rd/storage_rd/light_storage.h b/servers/rendering/renderer_rd/storage_rd/light_storage.h
+index e2a3a86..b601253 100644
+--- a/servers/rendering/renderer_rd/storage_rd/light_storage.h
++++ b/servers/rendering/renderer_rd/storage_rd/light_storage.h
+@@ -210,7 +210,8 @@ private:
+ 		float shadow_opacity;
+ 		float fade_from;
+ 		float fade_to;
+-		uint32_t pad[2];
++		uint32_t screen_shadow; // 1: its shadow is multiplied by the screen shadow mask
++		uint32_t pad;
+ 		uint32_t bake_mode;
+ 		float volumetric_fog_energy;
+ 		float shadow_bias[4];
+@@ -229,6 +230,8 @@ private:
+ 	uint32_t max_directional_lights;
+ 	DirectionalLightData *directional_lights = nullptr;
+ 	RID directional_light_buffer;
++	RID screen_shadow_mask;
++	RID _find_screen_shadow_mask(const RenderDataRD *p_render_data, RID p_light) const;
+ 
+ 	/* REFLECTION PROBE */
+ 
+@@ -847,6 +850,9 @@ public:
+ 	RID get_spot_light_buffer() { return spot_light_buffer; }
+ 	RID get_area_light_buffer() { return area_light_buffer; }
+ 	RID get_directional_light_buffer() { return directional_light_buffer; }
++	// The screen shadow mask a directional light of the last update_light_buffers
++	// is shaded with, or an invalid RID.
++	RID get_screen_shadow_mask() const { return screen_shadow_mask; }
+ 	uint32_t get_max_directional_lights() { return max_directional_lights; }
+ 	uint32_t get_directional_light_blend_splits(uint32_t p_directional_light_count) const {
+ 		uint32_t blend_splits = 0;

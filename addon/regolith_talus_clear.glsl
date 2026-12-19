@@ -15,6 +15,15 @@ void main() {
 	ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
 	if (pix == ivec2(0)) {
 		visible_count = 0u;
+		placed_count = 0u;
+		dropped_count = 0u;
+		visible_first = 0u;
+		occluded_count = 0u;
+		draw_vertex_count = 0u;
+		draw_instance_count = 1u;
+		draw_first_vertex = 0u;
+		draw_first_instance = 0u;
+		out_count = 0u; // the walk's first level writes here
 	}
 	if (pix.x >= int(params.viewport.x) || pix.y >= int(params.viewport.y)) {
 		return;

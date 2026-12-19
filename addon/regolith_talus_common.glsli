@@ -3,25 +3,42 @@
 // not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Talus's inputs, the same bindings in every pass. Positions are in the
-// mesh's frame; each instance maps them to view space (the camera at the
-// origin looking down -z), set per frame from double precision.
+// mesh's frame; each instance maps them to its view's space, set per frame
+// from double precision. A pass draws the camera's view (the camera at the
+// origin looking down -z), the sun's virtual shadow map (every clipmap
+// level at once, each a view looking down -z from the sun),
+// or a region of Godot's SDFGI voxels (each instance once per axis, as
+// SDFGI voxelizes its own meshes).
 
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_shader_image_int64 : require
 #extension GL_EXT_shader_atomic_int64 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
 
 layout(set = 0, binding = 0, std140) uniform Params {
 	mat4 proj; // view to clip; clip z / w is Godot's reverse-z depth
 	mat4 inv_proj;
 	vec4 viewport; // w, h, 1 / w, 1 / h
-	vec4 lod; // pixels per radian at the centre, error threshold (px), near (m), cluster count
+	vec4 lod; // pixels per radian at the centre, error threshold (px), near (m)
 	uvec4 counts; // instances, visible capacity, depth pyramid mips, debug view
 	vec4 sun; // view space, toward the sun; w energy
-	vec4 sun_color;
-	vec4 ambient;
-	vec4 albedo;
+	mat4 view_to_world; // where a material's vertex() finds NODE_POSITION_WORLD
+	mat4 to_previous_clip; // the camera's view to last frame's clip (jittered), for motion vectors
 	vec4 pyramid; // depth pyramid mip 0 size, its texel per screen pixel
+	vec4 hardware; // the hardware list's capacity, the longest screen edge (px) compute draws
+	uvec4 walk; // the walk queues' capacity, root count, placed instances' capacity, pass kind (PASS_*)
+	uvec4 shadow; // x: the sun's shadow mask is drawn (1) or not; y: this frame's number (noise that TAA averages)
+	ivec4 voxel_from; // a voxel pass: the region's first voxel in the cascade's images
+	ivec4 voxel_size; // and its size in voxels
+	// x: how far (m, the mesh's frame) a material's vertex() may move a vertex;
+	// y: the mesh's bounding radius (m, its frame), for its shadow footprint
+	vec4 raster;
 } params;
+
+const uint PASS_CAMERA = 0u;
+const uint PASS_SHADOW = 1u;
+const uint PASS_VOXELS = 2u;
 
 layout(set = 0, binding = 1, std430) restrict readonly buffer Positions { float positions[]; };
 layout(set = 0, binding = 2, std430) restrict readonly buffer Normals { float normals[]; };
@@ -34,26 +51,64 @@ struct Cluster {
 	vec4 bounds; // culling sphere
 	vec4 lod_bounds;
 	vec4 parent_lod_bounds;
-	vec4 errors; // own, parent (m), level
+	vec4 errors; // own, parent (m), material and placement (uint bits)
+	uvec4 bricks; // brick offset, brick count: a voxel cluster has bricks, no triangles
 };
+
+// a cluster that is geometry, not a placed part
+const uint NO_PLACEMENT = 0xffffffffu;
 layout(set = 0, binding = 5, std430) restrict readonly buffer Clusters { Cluster clusters[]; };
 
-// model to view: the rows of a 3x4, then its largest axis scale
+// model to view: the rows of a 3x4, then its largest axis scale, (in a
+// shadow pass) its clipmap level, and the node instance it is part of (its
+// root: the frame a material's vertex() works in) with that one's largest
+// axis scale. The node's instances first, then those the walk places (its parts).
 struct Instance {
 	vec4 rows[3];
-	vec4 scale;
+	vec4 scale; // largest axis scale, clipmap level, root instance (uint bits), the root's largest axis scale
 };
-layout(set = 0, binding = 6, std430) restrict readonly buffer Instances { Instance instances[]; };
+layout(set = 0, binding = 6, std430) restrict buffer Instances { Instance instances[]; };
 
-// the clusters drawn this frame: (instance, cluster)
+// the clusters drawn this frame: (instance, cluster); how many instances
+// the walk has placed; how many entries any full list turned away; and
+// the first entry the raster draws (the camera's post pass's first)
 layout(set = 0, binding = 7, std430) restrict buffer Visible {
 	uint visible_count;
-	uint visible_pad[3];
+	uint placed_count;
+	uint dropped_count;
+	uint visible_first;
 	uvec2 visible[];
 };
 
+// What the camera's main pass found behind last frame's depth, for its
+// post pass to test again against this frame's: (instance, item), the
+// item a node, group or cluster index
+// with its kind in the top bits.
+layout(set = 0, binding = 37, std430) restrict buffer Occluded {
+	uint occluded_count;
+	uint occluded_pad[3];
+	uvec2 occluded[];
+};
+const uint ITEM_NODE = 0u;
+const uint ITEM_GROUP = 1u;
+const uint ITEM_CLUSTER = 2u;
+const uint ITEM_KIND_SHIFT = 30u;
+const uint ITEM_INDEX_MASK = (1u << ITEM_KIND_SHIFT) - 1u;
+
 // per pixel: reverse-z depth bits << 32 | visible index << 7 | triangle
+// (or brick, in a voxel cluster)
 layout(set = 0, binding = 8, r64ui) uniform restrict u64image2D vis_image;
+
+// triangles left to the hardware rasteriser (crossing the near plane, or
+// large on screen), as visible index << 7 | triangle, after the arguments
+// of the indirect draw that draws them: three vertices each
+layout(set = 0, binding = 10, std430) restrict buffer Hardware {
+	uint draw_vertex_count;
+	uint draw_instance_count;
+	uint draw_first_vertex;
+	uint draw_first_instance;
+	uint hardware[];
+};
 
 const uint TRIANGLE_BITS = 7u;
 
@@ -81,7 +136,683 @@ uint cluster_vertex(Cluster p_c, uint p_local) {
 	return cluster_vertices[p_c.range.x + p_local];
 }
 
+// the hierarchy over groups: an inner node's children are nodes, a leaf's groups
+struct Node {
+	vec4 bounds;
+	vec4 lod_bounds;
+	uvec4 info; // first, count, leaf, largest parent error (float bits)
+};
+layout(set = 0, binding = 11, std430) restrict readonly buffer Nodes { Node nodes[]; };
+
+struct Group {
+	vec4 bounds;
+	vec4 lod_bounds;
+	uvec4 info; // first cluster, cluster count, parent error (float bits)
+};
+layout(set = 0, binding = 12, std430) restrict readonly buffer Groups { Group groups[]; };
+
+// the walk, one level at a time: (instance, node) pairs read, and written for the next
+layout(set = 0, binding = 13, std430) restrict buffer QueueIn {
+	uint in_count;
+	uint in_pad[3];
+	uvec2 in_items[];
+};
+layout(set = 0, binding = 14, std430) restrict buffer QueueOut {
+	uint out_count;
+	uint out_pad[3];
+	uvec2 out_items[];
+};
+
+// a part placed in its parent's frame: the rows of a 3x4, its root node and scale
+struct Placement {
+	vec4 rows[3];
+	uvec4 info; // part root node, scale (float bits)
+};
+layout(set = 0, binding = 16, std430) restrict readonly buffer Placements { Placement placements[]; };
+
+struct Material {
+	vec4 albedo; // linear
+	uvec4 flags; // double sided, its vertex() moves vertices
+	uvec4 mask; // a masked material's mask: its first word in mask_bits (NO_MASK: none), width, height
+};
+layout(set = 0, binding = 17, std430) restrict readonly buffer Materials { Material materials[]; };
+
+const uint NO_MASK = 0xffffffffu;
+// masks, a bit per texel row by row, set where the material is drawn
+layout(set = 0, binding = 32, std430) restrict readonly buffer Masks { uint mask_bits[]; };
+
+// the material is drawn at p_uv (the mask's texel there, repeating), as the bake's AlphaMask::covers
+bool mask_covers(Material p_m, vec2 p_uv) {
+	if (p_m.mask.x == NO_MASK) {
+		return true;
+	}
+	uvec2 texel = min(uvec2(fract(p_uv) * vec2(p_m.mask.yz)), p_m.mask.yz - 1u);
+	uint bit = texel.y * p_m.mask.y + texel.x;
+	return ((mask_bits[p_m.mask.x + bit / 32u] >> (bit % 32u)) & 1u) != 0u;
+}
+
+bool masked(Material p_m) {
+	return p_m.mask.x != NO_MASK;
+}
+
+// what a material reads at a vertex besides its position and normal:
+// tangent (xyz, w the binormal's sign), uv and uv2, colour
+layout(set = 0, binding = 31, std430) restrict readonly buffer Attributes { vec4 attributes[]; };
+struct VertexInputs {
+	vec4 tangent;
+	vec2 uv;
+	vec2 uv2;
+	vec4 color;
+};
+
+VertexInputs vertex_inputs(uint p_vertex) {
+	vec4 uvs = attributes[3 * p_vertex + 1];
+	return VertexInputs(attributes[3 * p_vertex], uvs.xy, uvs.zw, attributes[3 * p_vertex + 2]);
+}
+
+// Godot's scene data, this frame's then last frame's (its SceneDataBlock,
+// a double precision build's), as vec4s: only TIME and the TAA jitters are read
+const uint GODOT_SCENE_VEC4S = 179u; // sizeof(SceneData) / 16
+const uint GODOT_SCENE_TIME = 177u; // .x TIME, .zw taa_jitter
+layout(set = 0, binding = 33, std140) uniform GodotScene { vec4 godot_scene[2u * GODOT_SCENE_VEC4S]; };
+
+float scene_time() {
+	return godot_scene[GODOT_SCENE_TIME].x;
+}
+
+#include "regolith_talus_offset.glsli"
+
+layout(set = 0, binding = 18, std430) restrict readonly buffer Roots { uint roots[]; };
+
+Material cluster_material(Cluster p_c) {
+	return materials[floatBitsToUint(p_c.errors.z)];
+}
+
+// 4x4x4 voxels lod_error wide, from start (in voxels, the mesh's frame);
+// voxel (x, y, z) is bit x + 4y + 16z of the mask, its attributes the
+// set bits below it past first_voxel. Occupied voxels lie in [start, start + extent).
+struct Brick {
+	uvec4 info; // mask low, mask high, first voxel, extent (2 bits per axis, less 1)
+	ivec4 start;
+};
+layout(set = 0, binding = 19, std430) restrict readonly buffer Bricks { Brick bricks[]; };
+
+// a voxel's fitted normal distribution (its axis, and spread), and the
+// material's inputs where the bake found its surface
+struct Voxel {
+	vec4 normal; // xyz axis, w spread
+	vec4 uvs; // uv, uv2
+	vec4 color;
+};
+layout(set = 0, binding = 20, std430) restrict readonly buffer Voxels { Voxel voxels[]; };
+
+const uint BRICK_SIDE = 4u;
+
+bool is_voxel(Cluster p_c) {
+	return p_c.bricks.y > 0u;
+}
+
+uvec3 brick_extent(Brick p_b) {
+	return uvec3(p_b.info.w & 3u, (p_b.info.w >> 2) & 3u, (p_b.info.w >> 4) & 3u) + 1u;
+}
+
+bool brick_has(Brick p_b, uint p_voxel) {
+	return ((p_voxel < 32u ? p_b.info.x >> p_voxel : p_b.info.y >> (p_voxel - 32u)) & 1u) != 0u;
+}
+
+// the attributes of p_voxel (0..63): its rank among the set bits
+Voxel brick_voxel(Brick p_b, uint p_voxel) {
+	uint below = p_voxel < 32u ? bitCount(p_b.info.x & ((1u << p_voxel) - 1u))
+							   : bitCount(p_b.info.x) + bitCount(p_b.info.y & ((1u << (p_voxel - 32u)) - 1u));
+	return voxels[p_b.info.z + below];
+}
+
+mat3 instance_linear(uint p_instance) {
+	Instance m = instances[p_instance];
+	return transpose(mat3(m.rows[0].xyz, m.rows[1].xyz, m.rows[2].xyz));
+}
+
+vec3 instance_origin(uint p_instance) {
+	Instance m = instances[p_instance];
+	return vec3(m.rows[0].w, m.rows[1].w, m.rows[2].w);
+}
+
+// the instance's model to view as an affine map, inverted: view to model
+mat4x3 view_to_model(uint p_instance) {
+	mat3 inv = inverse(instance_linear(p_instance));
+	return mat4x3(inv[0], inv[1], inv[2], -(inv * instance_origin(p_instance)));
+}
+
+// the root index's top bit: set when its materials' vertex() runs within
+// the view's wind distance, per clipmap level too
+const uint ROOT_WIND = 0x80000000u;
+
+uint instance_root(uint p_instance) {
+	return floatBitsToUint(instances[p_instance].scale.z) & ~ROOT_WIND;
+}
+
+bool instance_wind(uint p_instance) {
+	return (floatBitsToUint(instances[p_instance].scale.z) & ROOT_WIND) != 0u;
+}
+
+// ---- programmable raster: a material's vertex() run where Talus draws ----
+
+// the root's origin in the world (NODE_POSITION_WORLD)
+vec3 node_world(uint p_root) {
+	return (params.view_to_world * vec4(instance_origin(p_root), 1.0)).xyz;
+}
+
+// How far material p_material's vertex() moves a point of the instance at
+// view position p_view with view normal p_normal and inputs p_inputs, in
+// view space: run in its root's frame, as Godot runs it in the mesh's.
+vec3 material_offset(uint p_instance, uint p_material, vec3 p_view, vec3 p_normal, VertexInputs p_inputs) {
+	if (materials[p_material].flags.y == 0u || !instance_wind(p_instance)) {
+		return vec3(0.0);
+	}
+	uint root = instance_root(p_instance);
+	mat4x3 to_root = view_to_model(root);
+	vec3 rest = to_root * vec4(p_view, 1.0);
+	vec3 normal = normalize(mat3(to_root) * p_normal);
+	vec3 moved = talus_material_offset(p_material, rest, normal, p_inputs.color, p_inputs.uv, p_inputs.uv2, node_world(root), scene_time());
+	return instance_linear(root) * (moved - rest);
+}
+
+// mesh vertex p_vertex of the instance in view space, where its material moves it
+vec3 moved_vertex(uint p_instance, uint p_material, uint p_vertex) {
+	vec3 view = to_view(p_instance, vertex_position(p_vertex));
+	vec3 normal = normal_to_view(p_instance, vertex_normal(p_vertex));
+	return view + material_offset(p_instance, p_material, view, normal, vertex_inputs(p_vertex));
+}
+
+// How far the material moves brick p_brick (view space): its centre, with
+// its first voxel's inputs; the whole brick moves rigidly with it.
+vec3 brick_offset(uint p_instance, Cluster p_c, Brick p_brick) {
+	uint material = floatBitsToUint(p_c.errors.z);
+	if (materials[material].flags.y == 0u || !instance_wind(p_instance)) {
+		return vec3(0.0);
+	}
+	vec3 centre = to_view(p_instance, (vec3(p_brick.start.xyz) + 0.5 * vec3(brick_extent(p_brick))) * p_c.errors.x);
+	Voxel v = voxels[p_brick.info.z];
+	VertexInputs inputs = VertexInputs(vec4(1.0, 0.0, 0.0, 1.0), v.uvs.xy, v.uvs.zw, v.color);
+	return material_offset(p_instance, material, centre, normal_to_view(p_instance, v.normal.xyz), inputs);
+}
+
+// how far the instance's bounds reach past p_bounds in view space: the
+// radius, grown by how far a material may move a vertex
+float culled_radius(uint p_instance, vec4 p_bounds) {
+	Instance m = instances[p_instance];
+	return p_bounds.w * m.scale.x + params.raster.x * m.scale.w;
+}
+
+// ---- the sun's virtual shadow map (one directional light) ----
+
+// each clipmap level: 128 x 128 pages of 128 x 128 texels
+const uint VSM_PAGE_SIZE = 128u;
+const uint VSM_PAGES_XY = 128u;
+const uint VSM_PAGES = VSM_PAGES_XY * VSM_PAGES_XY;
+const float VSM_TEXELS_XY = float(VSM_PAGE_SIZE * VSM_PAGES_XY);
+const uint NO_PAGE = 0xffffffffu;
+// the clipmap's levels (TalusShadows::LEVEL_COUNT)
+const uint VSM_LEVELS = 17u;
+
+// a clipmap level from the light: light space (the camera at the origin,
+// looking down -z from the sun) to clip, reverse-z orthographic
+struct ShadowView {
+	mat4 proj;
+	mat4 inv_proj;
+	vec4 info; // radius (m), texels per metre
+};
+layout(set = 0, binding = 24, std430) restrict readonly buffer ShadowViews { ShadowView shadow_views[]; };
+
+layout(set = 0, binding = 28, std140) uniform Shadow {
+	mat4 view_to_light; // camera view to light space: a rotation
+	vec4 clipmap; // first level (absolute), level count, resolution lod bias, light source radius (sin of half its angle)
+	uvec4 pool; // physical pages, pages per pool row
+	uvec4 coarse; // the first and last level whose pages at the camera are always drawn
+	// xyz: this frame's light space to last frame's (the cameras' shift; the
+	// same sun); w: 1 where last frame's shadow depth may cull (its HZB), else 0
+	vec4 previous;
+	// x: this frame's number (from 1); y: last frame's pages may be kept (1) or not (0)
+	uvec4 cache;
+	// per level: how last frame's pages lie from this frame's (xy, in pages:
+	// last frame's page = this frame's + xy), z: 1 where they may be kept
+	ivec4 scroll[VSM_LEVELS];
+} shadow;
+
+// The shadow page cache: per physical page, the frame that last kept or
+// took it, and whether it was taken this frame (so it is cleared); then
+// this frame's free pages, after the counts of free and taken pages.
+layout(set = 0, binding = 38, std430) restrict buffer PhysicalPages {
+	uint free_count;
+	uint taken_count;
+	uint physical_pad[2];
+	uint physical[]; // frame, fresh, then the free list: a pool's worth each
+};
+uint physical_frame(uint p_page) {
+	return physical[p_page];
+}
+const uint PHYSICAL_FRESH = 1u; // the base of each array, in pools
+const uint PHYSICAL_FREE = 2u;
+uint physical_at(uint p_array, uint p_index) {
+	return p_array * shadow.pool.x + p_index;
+}
+
+// last frame's page table (after its counters) and levels, and its HZB:
+// per physical page, the farthest depth from the sun (reverse-z: least) of
+// each 2 x 2 texels at mip 0, halving to one per page at mip 6
+layout(set = 0, binding = 34, std430) restrict readonly buffer PreviousPageTable {
+	uint previous_page_pad[4];
+	uint previous_page_table[];
+};
+layout(set = 0, binding = 35) uniform sampler2D shadow_hzb;
+layout(set = 0, binding = 36, std430) restrict readonly buffer PreviousShadowViews { ShadowView previous_shadow_views[]; };
+const uint VSM_HZB_MIPS = 7u;
+
+// per level and page: its physical page, or NO_PAGE; after the counters
+layout(set = 0, binding = 21, std430) restrict buffer PageTable {
+	uint pages_allocated;
+	uint pages_overflowed;
+	uint page_pad[2];
+	uint page_table[];
+};
+// the physical pages: depth (float bits, reverse-z), largest nearest the
+// sun; in two layers: what doesn't move, kept from frame to frame, and
+// what moves (its vertex() runs), cleared and drawn every frame
+layout(r32ui, set = 0, binding = 22) uniform restrict uimage2D shadow_pool;
+layout(r32ui, set = 0, binding = 39) uniform restrict uimage2D shadow_dynamic;
+
+// the depth of a pool texel: the nearer to the sun of its two layers
+float pool_depth(ivec2 p_texel) {
+	return uintBitsToFloat(max(imageLoad(shadow_pool, p_texel).x, imageLoad(shadow_dynamic, p_texel).x));
+}
+
+// per level, a pyramid over its pages: mip 0 holds a page's PAGE_* flags
+// where it is mapped, each next mip the four below OR-ed; mip m of level l
+// starts at page_mip_offset(l, m)
+layout(set = 0, binding = 23, std430) restrict buffer PageMips { uint page_mips[]; };
+const uint VSM_PAGE_MIPS = 8u; // 128 x 128 pages to 1 x 1
+const uint VSM_PAGE_MIP_ENTRIES = 21845u; // 128^2 + 64^2 + ... + 1
+
+uint page_mip_offset(uint p_level, uint p_mip) {
+	uint offset = p_level * VSM_PAGE_MIP_ENTRIES;
+	for (uint m = 0u; m < p_mip; m++) {
+		uint side = VSM_PAGES_XY >> m;
+		offset += side * side;
+	}
+	return offset;
+}
+
+uint page_mip(uint p_level, uint p_mip, uvec2 p_at) {
+	return page_mips[page_mip_offset(p_level, p_mip) + p_at.y * (VSM_PAGES_XY >> p_mip) + p_at.x];
+}
+
+// what asked for a page (its flags while marking, then in page_mips): a
+// screen pixel's shadow, or only the coarse levels kept around the camera
+const uint PAGE_DETAIL = 1u;
+const uint PAGE_COARSE = 2u;
+// a page taken this frame, drawn this frame (one kept from last frame holds its depth already)
+const uint PAGE_UNCACHED = 4u;
+
+// The receiver mask: per level, where screen pixels look up a shadow this
+// frame, at 16 x 16 texel blocks; each word a 4 x 4 of them (two words a
+// page side), a pyramid of mips each a 2 x 2 of the one below OR-ed, so
+// any rectangle is tested in at most four words
+layout(set = 0, binding = 40, std430) restrict buffer Receivers { uint receiver_words[]; };
+const uint RECEIVER_BLOCK_TEXELS = 16u;
+const uint RECEIVER_WORD_BLOCKS = 4u; // a word's side, in blocks
+const uint RECEIVER_SIDE = VSM_PAGES_XY * VSM_PAGE_SIZE / (RECEIVER_BLOCK_TEXELS * RECEIVER_WORD_BLOCKS); // words a level side at mip 0
+const uint RECEIVER_MIPS = 9u; // 256 words a side to 1
+const uint RECEIVER_LEVEL_WORDS = 87381u; // 256^2 + 128^2 + ... + 1
+
+uint receiver_index(uint p_level, uint p_mip, uvec2 p_word) {
+	uint offset = p_level * RECEIVER_LEVEL_WORDS;
+	for (uint m = 0u; m < p_mip; m++) {
+		uint side = RECEIVER_SIDE >> m;
+		offset += side * side;
+	}
+	return offset + p_word.y * (RECEIVER_SIDE >> p_mip) + p_word.x;
+}
+
+// the bits of a word's 4 x 4 blocks within [p_lo, p_hi] (blocks of the word, inclusive)
+uint receiver_bits_in(uvec2 p_lo, uvec2 p_hi) {
+	uint row = ((1u << (p_hi.x - p_lo.x + 1u)) - 1u) << p_lo.x;
+	uint bits = 0u;
+	for (uint y = p_lo.y; y <= p_hi.y; y++) {
+		bits |= row << (y * RECEIVER_WORD_BLOCKS);
+	}
+	return bits;
+}
+
+// Some screen pixel looks up a shadow within texels p_texels (lo, hi
+// inclusive) of level p_level: tested at the mip where they span at most
+// two words a side (IntersectMask8x8).
+bool has_receiver(uint p_level, uvec4 p_texels) {
+	uvec4 blocks = p_texels / RECEIVER_BLOCK_TEXELS;
+	uint mip = 0u;
+	while (mip + 1u < RECEIVER_MIPS && any(greaterThan((blocks.zw >> mip) / RECEIVER_WORD_BLOCKS - (blocks.xy >> mip) / RECEIVER_WORD_BLOCKS, uvec2(1u)))) {
+		mip++;
+	}
+	uvec4 at = blocks >> mip;
+	uvec2 first_word = at.xy / RECEIVER_WORD_BLOCKS, last_word = at.zw / RECEIVER_WORD_BLOCKS;
+	for (uint y = first_word.y; y <= last_word.y; y++) {
+		for (uint x = first_word.x; x <= last_word.x; x++) {
+			uvec2 corner = uvec2(x, y) * RECEIVER_WORD_BLOCKS;
+			uvec2 lo = max(at.xy, corner) - corner, hi = min(at.zw, corner + RECEIVER_WORD_BLOCKS - 1u) - corner;
+			if ((receiver_words[receiver_index(p_level, mip, uvec2(x, y))] & receiver_bits_in(lo, hi)) != 0u) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// virtual page p_page of level p_level is drawn this frame
+bool page_drawn(uint p_level, uvec2 p_page) {
+	return (page_mip(p_level, 0u, p_page) & PAGE_UNCACHED) != 0u;
+}
+// an instance smaller than this in its level (texels of radius) is detail
+// geometry, drawn only into pages a pixel asked for
+const float DETAIL_FOOTPRINT_TEXELS = 4.0;
+// per visible entry of a shadow pass: the pages it is drawn into, a raster
+// window of up to RASTER_WINDOW_PAGES square with its pixels translated
+// page by page; first and last page inclusive, 7 bits each: x0 | y0 << 7 | x1 << 14 | y1 << 21
+layout(set = 0, binding = 25, std430) restrict buffer VisiblePages { uint visible_pages[]; };
+const uint RASTER_WINDOW_PAGES = 8u;
+
+// the sun's shadow on screen: 1 lit, 0 shadowed (what Godot's lit pass multiplies by)
+layout(r8, set = 0, binding = 26) uniform restrict image2D shadow_mask;
+
+bool shadow_pass() {
+	return params.walk.w == PASS_SHADOW;
+}
+
+// Instances are in the cascade's voxels; each is in one axis view, its
+// level: the view looks along that axis, across the next two (as SDFGI).
+bool voxel_pass() {
+	return params.walk.w == PASS_VOXELS;
+}
+
+// p_voxel as seen along axis p_axis: across, up, along
+vec3 voxel_swizzle(vec3 p_voxel, uint p_axis) {
+	return vec3(p_voxel[(p_axis + 1u) % 3u], p_voxel[(p_axis + 2u) % 3u], p_voxel[p_axis]);
+}
+
+ivec3 voxel_unswizzle(ivec3 p_seen, uint p_axis) {
+	ivec3 v;
+	v[(p_axis + 1u) % 3u] = p_seen.x;
+	v[(p_axis + 2u) % 3u] = p_seen.y;
+	v[p_axis] = p_seen.z;
+	return v;
+}
+
+// Godot's SDFGI voxel images: albedo (a solid bit, RGB 5:5:5) and the
+// axes surfaces face (a bit each, OR-ed); 1x1x1 stand-ins outside a voxel pass
+layout(r16ui, set = 0, binding = 29) uniform restrict uimage3D voxel_albedo;
+layout(r32ui, set = 0, binding = 30) uniform restrict uimage3D voxel_facing;
+
+uint voxel_albedo_bits(vec3 p_albedo) {
+	uvec3 c = uvec3(clamp(p_albedo, 0.0, 1.0) * 31.0);
+	return 1u | (c.r << 11) | (c.g << 6) | (c.b << 1);
+}
+
+// the facing bit of a normal's dominant axis (as SDFGI's: +x, +y, +z, -x, -y, -z),
+// and its opposite as well where both sides are surfaces
+uint voxel_facing_bits(vec3 p_normal, bool p_both_sides) {
+	vec3 a = abs(p_normal);
+	uint axis = a.x >= a.y && a.x >= a.z ? 0u : (a.y >= a.z ? 1u : 2u);
+	uint toward = p_normal[axis] >= 0.0 ? axis : axis + 3u;
+	uint bits = 1u << toward;
+	return p_both_sides ? bits | (1u << ((toward + 3u) % 6u)) : bits;
+}
+
+// a solid voxel of the region, if p_voxel is in it
+void write_voxel(ivec3 p_voxel, uint p_albedo, uint p_facing) {
+	if (any(lessThan(p_voxel, params.voxel_from.xyz)) || any(greaterThanEqual(p_voxel, params.voxel_from.xyz + params.voxel_size.xyz))) {
+		return;
+	}
+	imageStore(voxel_albedo, p_voxel, uvec4(p_albedo));
+	imageAtomicOr(voxel_facing, p_voxel, p_facing);
+}
+
+uint instance_level(uint p_instance) {
+	return floatBitsToUint(instances[p_instance].scale.y);
+}
+
+// the page flags an instance of a shadow pass draws into
+uint drawn_page_flags(uint p_instance) {
+	float radius = params.raster.y * instances[p_instance].scale.w * shadow_views[instance_level(p_instance)].info.y;
+	return radius < DETAIL_FOOTPRINT_TEXELS ? PAGE_DETAIL : PAGE_DETAIL | PAGE_COARSE;
+}
+
+// the instance's view to clip (not used by a voxel pass)
+mat4 view_proj(uint p_instance) {
+	return shadow_pass() ? shadow_views[instance_level(p_instance)].proj : params.proj;
+}
+
+mat4 view_inv_proj(uint p_instance) {
+	return shadow_pass() ? shadow_views[instance_level(p_instance)].inv_proj : params.inv_proj;
+}
+
+// the target's size in pixels: the screen, or a level's virtual texels
+vec2 view_size() {
+	return shadow_pass() ? vec2(VSM_TEXELS_XY) : params.viewport.xy;
+}
+
+// The pixels visible entry p_slot may cover: the screen, its pages, or
+// its axis view of the voxel region. (lo, hi) inclusive.
+ivec4 entry_rect(uint p_slot) {
+	if (voxel_pass()) {
+		uint axis = instance_level(visible[p_slot].x);
+		ivec3 lo = ivec3(voxel_swizzle(vec3(params.voxel_from.xyz), axis));
+		ivec3 size = ivec3(voxel_swizzle(vec3(params.voxel_size.xyz), axis));
+		return ivec4(lo.xy, lo.xy + size.xy - 1);
+	}
+	if (!shadow_pass()) {
+		return ivec4(0, 0, ivec2(params.viewport.xy) - 1);
+	}
+	uint window = visible_pages[p_slot];
+	ivec2 first = ivec2(window & 0x7fu, (window >> 7) & 0x7fu);
+	ivec2 last = ivec2((window >> 14) & 0x7fu, (window >> 21) & 0x7fu);
+	return ivec4(first * int(VSM_PAGE_SIZE), (last + 1) * int(VSM_PAGE_SIZE) - 1);
+}
+
+// p_view in the instance's target: pixels, and depth (a voxel pass: the
+// voxel along its axis)
+vec3 view_to_target(uint p_instance, vec3 p_view) {
+	if (voxel_pass()) {
+		return voxel_swizzle(p_view, instance_level(p_instance));
+	}
+	vec4 clip = view_proj(p_instance) * vec4(p_view, 1.0);
+	return vec3((clip.xy / clip.w * 0.5 + 0.5) * view_size(), clip.z / clip.w);
+}
+
+uint page_index(uint p_level, uvec2 p_page) {
+	return p_level * VSM_PAGES + p_page.y * VSM_PAGES_XY + p_page.x;
+}
+
+// the pool texel of level p_level's virtual texel, or -1 where its page is unmapped
+ivec2 pool_texel(uint p_level, ivec2 p_texel) {
+	uint page = page_table[page_index(p_level, uvec2(p_texel) / VSM_PAGE_SIZE)];
+	if (page == NO_PAGE) {
+		return ivec2(-1);
+	}
+	uvec2 corner = uvec2(page % shadow.pool.y, page / shadow.pool.y) * VSM_PAGE_SIZE;
+	return ivec2(corner + uvec2(p_texel) % VSM_PAGE_SIZE);
+}
+
+uint64_t vis_value(float p_depth, uint p_id) {
+	return (uint64_t(floatBitsToUint(p_depth)) << 32) | uint64_t(p_id);
+}
+
 uvec3 cluster_triangle(Cluster p_c, uint p_t) {
 	uint t = triangles[p_c.range.z + p_t];
 	return uvec3(t & 0xffu, (t >> 8) & 0xffu, (t >> 16) & 0xffu);
+}
+
+// A covered pixel of the instance's view: into the visibility image, or
+// (a shadow pass) the depth alone into its page, if mapped.
+void write_pixel(uint p_instance, ivec2 p_pixel, float p_depth, uint p_id) {
+	if (!shadow_pass()) {
+		imageAtomicMax(vis_image, p_pixel, vis_value(p_depth, p_id));
+		return;
+	}
+	uint level = instance_level(p_instance);
+	ivec2 texel = pool_texel(level, p_pixel);
+	if (texel.x < 0) {
+		return;
+	}
+	uint depth = floatBitsToUint(clamp(p_depth, 0.0, 1.0));
+	if (instance_wind(p_instance)) {
+		imageAtomicMax(shadow_dynamic, texel, depth);
+	} else if (page_drawn(level, uvec2(p_pixel) / VSM_PAGE_SIZE)) {
+		imageAtomicMax(shadow_pool, texel, depth);
+	}
+}
+
+// p_p's barycentric coordinates in the triangle, all in one space
+vec3 barycentric(vec3 p_p, vec3 p_v0, vec3 p_v1, vec3 p_v2) {
+	vec3 e1 = p_v1 - p_v0, e2 = p_v2 - p_v0, d = p_p - p_v0;
+	float d00 = dot(e1, e1), d01 = dot(e1, e2), d11 = dot(e2, e2);
+	float d20 = dot(d, e1), d21 = dot(d, e2);
+	float inv = 1.0 / (d00 * d11 - d01 * d01);
+	float b1 = (d11 * d20 - d01 * d21) * inv;
+	float b2 = (d00 * d21 - d01 * d20) * inv;
+	return vec3(1.0 - b1 - b2, b1, b2);
+}
+
+// A triangle of a drawn cluster under view point p_p: its mesh vertices,
+// p_p's barycentrics across it where its material moved it, and whether
+// its front faces the camera (as the raster's culling: at the origin).
+struct DrawnTriangle {
+	uvec3 vertices;
+	vec3 moved[3]; // its vertices where its material moved them (view space)
+	vec3 weights;
+	bool front;
+};
+
+DrawnTriangle drawn_triangle(uint p_instance, Cluster p_c, uint p_triangle, vec3 p_p) {
+	uvec3 t = cluster_triangle(p_c, p_triangle);
+	DrawnTriangle d;
+	d.vertices = uvec3(cluster_vertex(p_c, t.x), cluster_vertex(p_c, t.y), cluster_vertex(p_c, t.z));
+	uint material = floatBitsToUint(p_c.errors.z);
+	vec3 v0 = moved_vertex(p_instance, material, d.vertices.x);
+	vec3 v1 = moved_vertex(p_instance, material, d.vertices.y);
+	vec3 v2 = moved_vertex(p_instance, material, d.vertices.z);
+	d.moved = vec3[3](v0, v1, v2);
+	d.weights = barycentric(p_p, v0, v1, v2);
+	d.front = dot(cross(v1 - v0, v2 - v0), v0) < 0.0;
+	return d;
+}
+
+vec3 drawn_normal(DrawnTriangle p_d) {
+	uvec3 v = p_d.vertices;
+	return p_d.weights.x * vertex_normal(v.x) + p_d.weights.y * vertex_normal(v.y) + p_d.weights.z * vertex_normal(v.z);
+}
+
+// The voxel of brick p_brick under view point p_p (ReconstructVoxel), the
+// brick moved as its material moves it; and r_rest, p_p in the instance's frame unmoved.
+Voxel drawn_voxel(uint p_instance, Cluster p_c, uint p_brick, vec3 p_p, out vec3 r_rest) {
+	Brick brick = bricks[p_c.bricks.x + p_brick];
+	r_rest = view_to_model(p_instance) * vec4(p_p - brick_offset(p_instance, p_c, brick), 1.0);
+	ivec3 voxel = clamp(ivec3(floor(r_rest / p_c.errors.x)) - brick.start.xyz, ivec3(0), ivec3(BRICK_SIDE - 1u));
+	return brick_voxel(brick, uint(voxel.x + 4 * voxel.y + 16 * voxel.z));
+}
+
+// What the visibility image holds at p_pixel: its depth and view position,
+// the surface's view normal (as Godot's: turned with a back face, a
+// voxel's toward the camera) and whether its front is seen; false where empty.
+struct VisibleSurface {
+	float depth;
+	vec3 position;
+	vec3 normal;
+	bool front;
+	uint id;
+	uvec2 entry;
+};
+
+// what the visibility image holds at p_pixel but the normal (and front); false where empty
+bool visible_entry(ivec2 p_pixel, out VisibleSurface r_s) {
+	uint64_t value = imageLoad(vis_image, p_pixel).x;
+	if (value == 0ul) {
+		return false;
+	}
+	r_s.depth = uintBitsToFloat(uint(value >> 32));
+	r_s.id = uint(value);
+	r_s.entry = visible[r_s.id >> TRIANGLE_BITS];
+	vec2 ndc = (vec2(p_pixel) + 0.5) * params.viewport.zw * 2.0 - 1.0;
+	vec4 h = params.inv_proj * vec4(ndc, r_s.depth, 1.0);
+	r_s.position = h.xyz / h.w;
+	return true;
+}
+
+// a visible entry's triangle, or its voxel cluster's brick
+uint visible_element(VisibleSurface p_s) {
+	return p_s.id & ((1u << TRIANGLE_BITS) - 1u);
+}
+
+// three noise values in [0, 1) for a pixel and frame
+vec3 pixel_noise(ivec2 p_pixel, uint p_frame) {
+	uvec3 v = uvec3(uvec2(p_pixel), p_frame) * 1664525u + 1013904223u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	v ^= v >> 16u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	return vec3(v >> 16u) / 65536.0;
+}
+
+// two unit vectors across p_n, completing a right-handed basis
+void basis_across(vec3 p_n, out vec3 r_t, out vec3 r_b) {
+	vec3 other = abs(p_n.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+	r_t = normalize(cross(other, p_n));
+	r_b = cross(p_n, r_t);
+}
+
+const float PI = 3.14159265358979;
+
+// least SGGX scale: a flat or fibre distribution stays solvable
+const float SGGX_LEAST_ALPHA = 1e-4;
+
+// A voxel's shading normal: a normal its SGGX distribution (view axis
+// p_axis, spread p_spread) shows toward the camera, drawn by p_noise;
+// TAA averages them into the voxel's look.
+vec3 voxel_normal(vec3 p_axis, float p_spread, vec3 p_position, vec2 p_noise) {
+	// spread over 0.5: a fibre's (normals across the axis), under: a surface's
+	vec3 alpha = p_spread > 0.5 ? vec3(1.0, 1.0, 2.0 - 2.0 * p_spread) : vec3(2.0 * p_spread, 2.0 * p_spread, 1.0);
+	alpha = max(alpha, vec3(SGGX_LEAST_ALPHA));
+	vec3 t, b;
+	basis_across(p_axis, t, b);
+	vec3 to_camera = -normalize(p_position);
+	vec3 v = vec3(dot(to_camera, t), dot(to_camera, b), dot(to_camera, p_axis));
+	// a cosine sample around the view stretched onto the unit sphere, stretched back
+	vec3 sphere_v = normalize(v * alpha);
+	vec3 st, sb;
+	basis_across(sphere_v, st, sb);
+	float r = sqrt(p_noise.x), phi = 2.0 * PI * p_noise.y;
+	vec3 sphere_m = r * cos(phi) * st + r * sin(phi) * sb + sqrt(1.0 - p_noise.x) * sphere_v;
+	vec3 m = normalize(sphere_m * alpha);
+	return normalize(m.x * t + m.y * b + m.z * p_axis);
+}
+
+bool visible_surface(ivec2 p_pixel, out VisibleSurface r_s) {
+	if (!visible_entry(p_pixel, r_s)) {
+		return false;
+	}
+	uint element = visible_element(r_s);
+	Cluster c = clusters[r_s.entry.y];
+	if (is_voxel(c)) {
+		vec3 rest;
+		vec4 ndf = drawn_voxel(r_s.entry.x, c, element, r_s.position, rest).normal;
+		vec3 axis = normalize(normal_to_view(r_s.entry.x, ndf.xyz));
+		r_s.normal = voxel_normal(axis, ndf.w, r_s.position, pixel_noise(p_pixel, params.shadow.y).xy);
+		r_s.front = true;
+		return true;
+	}
+	DrawnTriangle d = drawn_triangle(r_s.entry.x, c, element, r_s.position);
+	vec3 n = normal_to_view(r_s.entry.x, drawn_normal(d));
+	r_s.normal = d.front ? n : -n;
+	r_s.front = d.front;
+	return true;
 }

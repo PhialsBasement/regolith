@@ -5,7 +5,6 @@
 #pragma once
 
 #include <memory>
-#include <mutex>
 #include <vector>
 
 #include <godot_cpp/classes/compositor_effect.hpp>
@@ -14,87 +13,75 @@
 #include <godot_cpp/variant/color.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/node_path.hpp>
-#include <godot_cpp/variant/rid.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
-#include <godot_cpp/variant/vector2i.hpp>
 
 #include "camera_effect.hpp"
 #include "regolith/talus.hpp"
+#include "talus_material_passes.hpp"
+#include "talus_renderer.hpp"
 
 namespace godot {
 
-class RenderingDevice;
-
-// Talus drawn after Godot's opaque pass: clusters chosen and culled on the
-// GPU, rasterised in compute into a 64-bit visibility image (engine patch
-// 0005), then lit once per pixel into Godot's colour and depth.
+// Talus before Godot's opaque pass: clusters chosen, culled and drawn on
+// the GPU, their depth written into Godot's, the surface under each pixel
+// resolved for the material passes, and the sun's virtual shadow map with
+// the shadow mask Godot's lit pass multiplies the sun by (engine patch 0006).
 class RegolithTalusEffect : public CompositorEffect {
 	GDCLASS(RegolithTalusEffect, CompositorEffect)
 
 public:
-	enum DebugView {
-		DEBUG_NONE,
-		DEBUG_CLUSTERS,
-		DEBUG_TRIANGLES,
-	};
-
-	struct Frame {
-		std::shared_ptr<const regolith::talus::Mesh> mesh;
-		std::vector<Transform3D> instances; // global
-		Vector3 sun; // global, toward the sun
-		double sun_energy = 0.0;
-		Color sun_color, ambient, albedo;
-		double error_pixels = 1.0;
-		double near = 0.05; // m
-		int debug_view = DEBUG_NONE;
-	};
-
 	RegolithTalusEffect();
-	~RegolithTalusEffect() override;
+	void set_renderer(const std::shared_ptr<TalusRenderer> &p_renderer) { renderer_ = p_renderer; }
 	void _render_callback(int32_t p_type, RenderData *p_data) override;
+	// p_self (bound by the caller) keeps the effect alive until the render thread runs this
+	void release_mask(const Ref<RegolithTalusEffect> &p_self);
 
-	void set_frame(Frame &&p_frame);
-	// GPU ms per pass, from the last frame the renderer timed
-	Dictionary get_timings();
+protected:
+	static void _bind_methods();
+
+private:
+	std::shared_ptr<TalusRenderer> renderer_;
+};
+
+// Talus after Godot's opaque pass: its motion vectors, and its debug views.
+class RegolithTalusFinishEffect : public CompositorEffect {
+	GDCLASS(RegolithTalusFinishEffect, CompositorEffect)
+
+public:
+	RegolithTalusFinishEffect();
+	void set_renderer(const std::shared_ptr<TalusRenderer> &p_renderer) { renderer_ = p_renderer; }
+	void _render_callback(int32_t p_type, RenderData *p_data) override;
 
 protected:
 	static void _bind_methods() {}
 
 private:
-	bool ensure_pipelines();
-	void upload_mesh(const std::shared_ptr<const regolith::talus::Mesh> &p_mesh);
-	void read_timings();
-	void ensure_screen(const Vector2i &p_size);
-	RID ensure_framebuffer(RID p_color, RID p_depth);
-	void free_screen();
-	void free_all();
-
-	std::mutex mutex_;
-	Frame frame_;
-	Dictionary timings_;
-
-	RenderingDevice *rd_ = nullptr;
-	bool failed_ = false;
-	RID clear_shader_, pyramid_shader_, cull_shader_, raster_shader_, shade_shader_;
-	RID clear_pipe_, pyramid_pipe_, cull_pipe_, raster_pipe_, shade_pipe_;
-	int64_t shade_format_ = -1; // the framebuffer format shade_pipe_ was made for
-	RID nearest_, params_;
-	// the mesh, uploaded once
-	std::shared_ptr<const regolith::talus::Mesh> uploaded_;
-	RID positions_, normals_, cluster_vertices_, triangles_, clusters_;
-	uint32_t cluster_count_ = 0;
-	RID instances_, visible_;
-	uint32_t instance_capacity_ = 0;
-	// sized to the screen
-	Vector2i screen_;
-	RID vis_image_, pyramid_;
-	std::vector<RID> pyramid_mips_;
-	std::vector<Vector2i> pyramid_sizes_;
-	RID framebuffer_, fb_color_, fb_depth_;
+	std::shared_ptr<TalusRenderer> renderer_;
 };
 
-// The node: a Talus mesh (.rgt) drawn at each of its instances, lit by a
-// DirectionalLight3D and a flat ambient.
+// Talus into Godot's SDFGI: each region SDFGI voxelizes gets Talus's
+// voxels too, so its global illumination sees the trees (patch 0007's
+// SDFGI voxelize callback).
+class RegolithTalusVoxelEffect : public CompositorEffect {
+	GDCLASS(RegolithTalusVoxelEffect, CompositorEffect)
+
+public:
+	RegolithTalusVoxelEffect();
+	void set_renderer(const std::shared_ptr<TalusRenderer> &p_renderer) { renderer_ = p_renderer; }
+	void _render_callback(int32_t p_type, RenderData *p_data) override;
+
+protected:
+	static void _bind_methods() {}
+
+private:
+	std::shared_ptr<TalusRenderer> renderer_;
+};
+
+// The node: a Talus mesh (.rgt) drawn at each of its instances in its own
+// materials (the Godot materials it names: their vertex() moves its
+// vertices in the raster, their masks cut it, their shaders shade it in
+// Godot's opaque pass), shadowed from a DirectionalLight3D through its
+// virtual shadow map.
 class RegolithTalus : public Node3D {
 	GDCLASS(RegolithTalus, Node3D)
 
@@ -107,37 +94,66 @@ public:
 	String get_mesh_path() const { return mesh_path_; }
 	// transforms relative to this node
 	void set_instances(const Array &p_transforms);
-	int get_instance_count() const { return int(instances_.size()); }
+	int get_instance_count() const { return instances_ ? int(instances_->size()) : 0; }
 	void set_sun_path(const NodePath &p_v) { sun_path_ = p_v; }
 	NodePath get_sun_path() const { return sun_path_; }
-	void set_albedo(const Color &p_v) { albedo_ = p_v; }
-	Color get_albedo() const { return albedo_; }
-	void set_ambient(const Color &p_v) { ambient_ = p_v; }
-	Color get_ambient() const { return ambient_; }
+	// how far (m, the mesh's frame) its materials' vertex() may move a
+	// vertex: its bounds grow by it, as GeometryInstance3D's extra_cull_margin
+	void set_cull_margin(double p_v);
+	double get_cull_margin() const { return cull_margin_; }
+	// past this distance from the camera (m) its materials' vertex() doesn't
+	// run (shadows' coarser levels sooner); 0: everywhere
+	void set_wind_distance(double p_v);
+	double get_wind_distance() const { return wind_distance_; }
+	// shadow invalidation: AUTO, its vertex() moves its shadow (redrawn every
+	// frame where it runs); STATIC, its shadow stays at rest, cached
+	enum ShadowInvalidation {
+		SHADOW_INVALIDATION_AUTO,
+		SHADOW_INVALIDATION_STATIC,
+	};
+	void set_shadow_invalidation(int p_v);
+	int get_shadow_invalidation() const { return shadow_invalidation_; }
 	// the screen error (px) a cluster may show before finer ones replace it
 	void set_error_pixels(double p_v);
 	double get_error_pixels() const { return error_pixels_; }
 	void set_debug_view(int p_v);
 	int get_debug_view() const { return debug_view_; }
+	// get_timings also reads back last frame's counts: stalls the GPU, for diagnosis only
+	void set_diagnostics(bool p_v) { diagnostics_ = p_v; }
+	bool get_diagnostics() const { return diagnostics_; }
 	// GPU time of each pass, from the frame the renderer last timed (ms)
 	Dictionary get_timings() const;
 	// clusters and triangles of the loaded mesh, and its levels
 	Dictionary get_mesh_stats() const;
+	// talus_baker's bake_talus: "" on success, else what went wrong
+	static String bake(const Array &p_meshes, Node3D *p_origin, const String &p_path, const Array &p_voxelized);
 
 protected:
 	static void _bind_methods();
 
 private:
+	void load_materials();
+	void build_passes();
+
 	String mesh_path_;
 	std::shared_ptr<const regolith::talus::Mesh> mesh_;
-	std::vector<Transform3D> instances_;
+	std::shared_ptr<const talus_materials::RasterMaterials> materials_;
+	std::vector<Ref<ShaderMaterial>> pass_materials_; // one per material of the mesh
+	TalusMaterialPasses passes_;
+	// shared with the renderer: a new list on each change, none per frame
+	std::shared_ptr<const std::vector<Transform3D>> instances_;
 	NodePath sun_path_;
-	Color albedo_ = Color(0.3, 0.25, 0.2);
-	Color ambient_ = Color(0.1, 0.1, 0.12);
+	double cull_margin_ = 0.0;
+	double wind_distance_ = 0.0;
+	int shadow_invalidation_ = SHADOW_INVALIDATION_AUTO;
 	double error_pixels_ = 1.0;
-	int debug_view_ = RegolithTalusEffect::DEBUG_NONE;
-	Ref<RegolithTalusEffect> effect_;
-	CameraEffect camera_;
+	int debug_view_ = TalusFrame::DEBUG_NONE;
+	bool diagnostics_ = false;
+	std::shared_ptr<TalusRenderer> renderer_;
+	Ref<RegolithTalusEffect> prepass_;
+	Ref<RegolithTalusFinishEffect> finish_;
+	Ref<RegolithTalusVoxelEffect> voxelize_;
+	CameraEffect prepass_camera_, finish_camera_, voxelize_camera_;
 };
 
 } // namespace godot

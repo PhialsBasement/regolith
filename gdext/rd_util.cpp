@@ -25,21 +25,24 @@ namespace {
 // the extension interface exists
 constexpr const char *DIR = "res://addons/regolith/";
 
-String source_of(const String &p_path);
+String source_of(const String &p_path, const Dictionary &p_generated);
 
-// p_code with its #include lines inlined, from the same directory,
-// and its #[stage] lines dropped
-String inline_includes(const String &p_code) {
+// p_code with its #include lines inlined, from the same directory (or
+// p_generated's code for a file it names), and its #[stage] lines dropped
+String inline_includes(const String &p_code, const Dictionary &p_generated) {
 	String out;
 	for (const String &line : p_code.split("\n")) {
 		const String t = line.strip_edges();
 		if (t.begins_with("#[")) {
 			continue;
 		}
-		if (t.begins_with("#include")) {
-			out += source_of(String(DIR) + t.get_slice("\"", 1));
-		} else {
+		const String file = t.get_slice("\"", 1);
+		if (!t.begins_with("#include")) {
 			out += line;
+		} else if (p_generated.has(file)) {
+			out += String(p_generated[file]);
+		} else {
+			out += source_of(String(DIR) + file, p_generated);
 		}
 		out += String("\n");
 	}
@@ -48,9 +51,9 @@ String inline_includes(const String &p_code) {
 
 // The file with its #include lines inlined; empty when the file is
 // absent (an export).
-String source_of(const String &p_path) {
+String source_of(const String &p_path, const Dictionary &p_generated) {
 	const String code = FileAccess::get_file_as_string(p_path);
-	return code.is_empty() ? code : inline_includes(code);
+	return code.is_empty() ? code : inline_includes(code, p_generated);
 }
 
 // The importer's SPIR-V of an exported game's shader file.
@@ -112,9 +115,9 @@ std::vector<RID> mip_views(RD *p_rd, RID p_tex, int p_mips, RD::TextureSliceType
 	return out;
 }
 
-RID compile(RD *p_rd, const String &p_name) {
+RID compile(RD *p_rd, const String &p_name, const Dictionary &p_generated) {
 	const String path = String(DIR) + p_name + ".glsl";
-	const String code = source_of(path);
+	const String code = source_of(path, p_generated);
 	Ref<RDShaderSPIRV> spirv;
 	if (code.is_empty()) {
 		// an exported game ships the importer's SPIR-V only
@@ -133,7 +136,7 @@ RID compile(RD *p_rd, const String &p_name) {
 	return p_rd->shader_create_from_spirv(spirv, p_name);
 }
 
-RID compile_raster(RD *p_rd, const String &p_name) {
+RID compile_raster(RD *p_rd, const String &p_name, const Dictionary &p_generated) {
 	const String path = String(DIR) + p_name + ".glsl";
 	const String code = FileAccess::get_file_as_string(path);
 	Ref<RDShaderSPIRV> spirv;
@@ -149,8 +152,8 @@ RID compile_raster(RD *p_rd, const String &p_name) {
 		const String head = code.substr(0, vs);
 		Ref<RDShaderSource> src;
 		src.instantiate();
-		src->set_stage_source(RD::SHADER_STAGE_VERTEX, inline_includes(head + code.substr(vs, fs - vs)));
-		src->set_stage_source(RD::SHADER_STAGE_FRAGMENT, inline_includes(head + code.substr(fs)));
+		src->set_stage_source(RD::SHADER_STAGE_VERTEX, inline_includes(head + code.substr(vs, fs - vs), p_generated));
+		src->set_stage_source(RD::SHADER_STAGE_FRAGMENT, inline_includes(head + code.substr(fs), p_generated));
 		spirv = p_rd->shader_compile_spirv_from_source(src);
 	}
 	String err = spirv.is_valid() ? "" : "no SPIR-V";
@@ -197,12 +200,12 @@ Ref<RDUniform> sampled(int p_binding, RID p_sampler, RID p_tex) {
 	return uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, p_binding, p_sampler, p_tex);
 }
 
-RID set_of(RID p_shader, const std::vector<Ref<RDUniform>> &p_list) {
+RID set_of(RID p_shader, const std::vector<Ref<RDUniform>> &p_list, uint32_t p_set) {
 	TypedArray<Ref<RDUniform>> s;
 	for (const Ref<RDUniform> &x : p_list) {
 		s.push_back(x);
 	}
-	return UniformSetCacheRD::get_cache(p_shader, 0, s);
+	return UniformSetCacheRD::get_cache(p_shader, p_set, s);
 }
 
 void push4(std::vector<float> &r_v, double p_x, double p_y, double p_z, double p_w) {

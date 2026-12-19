@@ -43,6 +43,8 @@ void initialize_regolith(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(RegolithCloudEffect);
 	GDREGISTER_CLASS(RegolithClouds);
 	GDREGISTER_CLASS(RegolithTalusEffect);
+	GDREGISTER_CLASS(RegolithTalusFinishEffect);
+	GDREGISTER_CLASS(RegolithTalusVoxelEffect);
 	GDREGISTER_CLASS(RegolithTalus);
 	GDREGISTER_CLASS(RegolithPrecipitation);
 }

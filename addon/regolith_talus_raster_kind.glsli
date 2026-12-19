@@ -1,0 +1,9 @@
+// This Source Code Form is subject to the terms of the
+// Mozilla Public License, v. 2.0. If a copy of the MPL was
+// not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Which clusters a compile of the raster draws: triangle clusters, as this
+// file says, or voxel clusters, as the renderer's generated copy of it
+// says. Each compile holds one path only, so neither pays for the other's
+// registers.
+const bool RASTER_VOXELS = false;
