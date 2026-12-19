@@ -1,0 +1,87 @@
+// This Source Code Form is subject to the terms of the
+// Mozilla Public License, v. 2.0. If a copy of the MPL was
+// not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Talus's inputs, the same bindings in every pass. Positions are in the
+// mesh's frame; each instance maps them to view space (the camera at the
+// origin looking down -z), set per frame from double precision.
+
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_image_int64 : require
+#extension GL_EXT_shader_atomic_int64 : require
+
+layout(set = 0, binding = 0, std140) uniform Params {
+	mat4 proj; // view to clip; clip z / w is Godot's reverse-z depth
+	mat4 inv_proj;
+	vec4 viewport; // w, h, 1 / w, 1 / h
+	vec4 lod; // pixels per radian at the centre, error threshold (px), near (m), cluster count
+	uvec4 counts; // instances, visible capacity, depth pyramid mips, debug view
+	vec4 sun; // view space, toward the sun; w energy
+	vec4 sun_color;
+	vec4 ambient;
+	vec4 albedo;
+	vec4 pyramid; // depth pyramid mip 0 size, its texel per screen pixel
+} params;
+
+layout(set = 0, binding = 1, std430) restrict readonly buffer Positions { float positions[]; };
+layout(set = 0, binding = 2, std430) restrict readonly buffer Normals { float normals[]; };
+layout(set = 0, binding = 3, std430) restrict readonly buffer ClusterVertices { uint cluster_vertices[]; };
+// three local vertex indices, 8 bits each
+layout(set = 0, binding = 4, std430) restrict readonly buffer Triangles { uint triangles[]; };
+
+struct Cluster {
+	uvec4 range; // vertex offset, vertex count, triangle offset, triangle count
+	vec4 bounds; // culling sphere
+	vec4 lod_bounds;
+	vec4 parent_lod_bounds;
+	vec4 errors; // own, parent (m), level
+};
+layout(set = 0, binding = 5, std430) restrict readonly buffer Clusters { Cluster clusters[]; };
+
+// model to view: the rows of a 3x4, then its largest axis scale
+struct Instance {
+	vec4 rows[3];
+	vec4 scale;
+};
+layout(set = 0, binding = 6, std430) restrict readonly buffer Instances { Instance instances[]; };
+
+// the clusters drawn this frame: (instance, cluster)
+layout(set = 0, binding = 7, std430) restrict buffer Visible {
+	uint visible_count;
+	uint visible_pad[3];
+	uvec2 visible[];
+};
+
+// per pixel: reverse-z depth bits << 32 | visible index << 7 | triangle
+layout(set = 0, binding = 8, r64ui) uniform restrict u64image2D vis_image;
+
+const uint TRIANGLE_BITS = 7u;
+
+vec3 to_view(uint p_instance, vec3 p_p) {
+	Instance m = instances[p_instance];
+	vec4 p = vec4(p_p, 1.0);
+	return vec3(dot(m.rows[0], p), dot(m.rows[1], p), dot(m.rows[2], p));
+}
+
+vec3 normal_to_view(uint p_instance, vec3 p_n) {
+	Instance m = instances[p_instance];
+	return normalize(vec3(dot(m.rows[0].xyz, p_n), dot(m.rows[1].xyz, p_n), dot(m.rows[2].xyz, p_n)));
+}
+
+vec3 vertex_position(uint p_vertex) {
+	return vec3(positions[3 * p_vertex], positions[3 * p_vertex + 1], positions[3 * p_vertex + 2]);
+}
+
+vec3 vertex_normal(uint p_vertex) {
+	return vec3(normals[3 * p_vertex], normals[3 * p_vertex + 1], normals[3 * p_vertex + 2]);
+}
+
+// the mesh vertex of a cluster's local vertex
+uint cluster_vertex(Cluster p_c, uint p_local) {
+	return cluster_vertices[p_c.range.x + p_local];
+}
+
+uvec3 cluster_triangle(Cluster p_c, uint p_t) {
+	uint t = triangles[p_c.range.z + p_t];
+	return uvec3(t & 0xffu, (t >> 8) & 0xffu, (t >> 16) & 0xffu);
+}

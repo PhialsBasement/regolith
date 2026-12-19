@@ -25,15 +25,13 @@ namespace {
 // the extension interface exists
 constexpr const char *DIR = "res://addons/regolith/";
 
-// The source with its #include lines inlined, from the same
-// directory; empty when the file is absent (an export).
-String source_of(const String &p_path) {
-	const String code = FileAccess::get_file_as_string(p_path);
-	if (code.is_empty()) {
-		return code;
-	}
+String source_of(const String &p_path);
+
+// p_code with its #include lines inlined, from the same directory,
+// and its #[stage] lines dropped
+String inline_includes(const String &p_code) {
 	String out;
-	for (const String &line : code.split("\n")) {
+	for (const String &line : p_code.split("\n")) {
 		const String t = line.strip_edges();
 		if (t.begins_with("#[")) {
 			continue;
@@ -46,6 +44,19 @@ String source_of(const String &p_path) {
 		out += String("\n");
 	}
 	return out;
+}
+
+// The file with its #include lines inlined; empty when the file is
+// absent (an export).
+String source_of(const String &p_path) {
+	const String code = FileAccess::get_file_as_string(p_path);
+	return code.is_empty() ? code : inline_includes(code);
+}
+
+// The importer's SPIR-V of an exported game's shader file.
+Ref<RDShaderSPIRV> imported_spirv(const String &p_path) {
+	Ref<RDShaderFile> file = ResourceLoader::get_singleton()->load(p_path);
+	return file.is_valid() ? file->get_spirv() : Ref<RDShaderSPIRV>();
 }
 
 } // namespace
@@ -107,10 +118,7 @@ RID compile(RD *p_rd, const String &p_name) {
 	Ref<RDShaderSPIRV> spirv;
 	if (code.is_empty()) {
 		// an exported game ships the importer's SPIR-V only
-		Ref<RDShaderFile> file = ResourceLoader::get_singleton()->load(path);
-		if (file.is_valid()) {
-			spirv = file->get_spirv();
-		}
+		spirv = imported_spirv(path);
 	} else {
 		Ref<RDShaderSource> src;
 		src.instantiate();
@@ -118,6 +126,37 @@ RID compile(RD *p_rd, const String &p_name) {
 		spirv = p_rd->shader_compile_spirv_from_source(src);
 	}
 	const String err = spirv.is_valid() ? spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE) : "no SPIR-V";
+	if (!err.is_empty()) {
+		UtilityFunctions::push_error("Regolith: ", p_name, " failed: ", err);
+		return RID();
+	}
+	return p_rd->shader_create_from_spirv(spirv, p_name);
+}
+
+RID compile_raster(RD *p_rd, const String &p_name) {
+	const String path = String(DIR) + p_name + ".glsl";
+	const String code = FileAccess::get_file_as_string(path);
+	Ref<RDShaderSPIRV> spirv;
+	if (code.is_empty()) {
+		spirv = imported_spirv(path);
+	} else {
+		// "#[vertex] ... #[fragment] ...": each stage gets the lines above #[vertex] too
+		const int64_t vs = code.find("#[vertex]"), fs = code.find("#[fragment]");
+		if (vs < 0 || fs < vs) {
+			UtilityFunctions::push_error("Regolith: ", p_name, " needs #[vertex] then #[fragment]");
+			return RID();
+		}
+		const String head = code.substr(0, vs);
+		Ref<RDShaderSource> src;
+		src.instantiate();
+		src->set_stage_source(RD::SHADER_STAGE_VERTEX, inline_includes(head + code.substr(vs, fs - vs)));
+		src->set_stage_source(RD::SHADER_STAGE_FRAGMENT, inline_includes(head + code.substr(fs)));
+		spirv = p_rd->shader_compile_spirv_from_source(src);
+	}
+	String err = spirv.is_valid() ? "" : "no SPIR-V";
+	for (RD::ShaderStage stage : { RD::SHADER_STAGE_VERTEX, RD::SHADER_STAGE_FRAGMENT }) {
+		err += spirv.is_valid() ? spirv->get_stage_compile_error(stage) : String();
+	}
 	if (!err.is_empty()) {
 		UtilityFunctions::push_error("Regolith: ", p_name, " failed: ", err);
 		return RID();

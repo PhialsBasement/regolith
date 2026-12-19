@@ -27,7 +27,7 @@ endif()
 
 # The submodules: zstd is compiled in on every platform, so the build
 # needs no system zstd or pkg-config.
-foreach(sub godot-cpp zstd)
+foreach(sub godot-cpp zstd meshoptimizer)
 	if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/${sub}/README.md")
 		message(FATAL_ERROR "thirdparty/${sub} is empty: run git submodule update --init")
 	endif()
@@ -53,6 +53,12 @@ endif()
 set_target_properties(regolith_zstd PROPERTIES POSITION_INDEPENDENT_CODE ON)
 set(REGOLITH_ZSTD regolith_zstd)
 
+# meshoptimizer: clusters and simplification for Talus
+file(GLOB REGOLITH_MESHOPT_SRC "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/meshoptimizer/src/*.cpp")
+add_library(regolith_meshopt STATIC ${REGOLITH_MESHOPT_SRC})
+target_include_directories(regolith_meshopt PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/meshoptimizer/src")
+set_target_properties(regolith_meshopt PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_library(regolith_core STATIC
 	core/src/codec.cpp
 	core/src/cube.cpp
@@ -72,6 +78,8 @@ add_library(regolith_core STATIC
 	core/src/select.cpp
 	core/src/eroded_detail.cpp
 	core/src/synth.cpp
+	core/src/talus_build.cpp
+	core/src/talus_file.cpp
 	core/src/tile_loader.cpp
 	core/src/volume_edits.cpp
 )
@@ -79,7 +87,7 @@ target_include_directories(regolith_core PRIVATE thirdparty/fastnoiselite)
 find_package(Threads REQUIRED)
 target_link_libraries(regolith_core PUBLIC Threads::Threads)
 target_include_directories(regolith_core PUBLIC core/include)
-target_link_libraries(regolith_core PUBLIC ${REGOLITH_ZSTD})
+target_link_libraries(regolith_core PUBLIC ${REGOLITH_ZSTD} regolith_meshopt)
 target_compile_options(regolith_core PRIVATE ${REGOLITH_FP_FLAGS})
 
 option(REGOLITH_BUILD_BAKER "Build the regolith_bake tool" ON)
@@ -96,6 +104,9 @@ if(REGOLITH_BUILD_BAKER)
 	)
 	target_link_libraries(regolith_bake PRIVATE regolith_core)
 	target_compile_options(regolith_bake PRIVATE ${REGOLITH_FP_FLAGS})
+	add_executable(talus_bake bake/talus_bake.cpp)
+	target_include_directories(talus_bake PRIVATE thirdparty/cgltf)
+	target_link_libraries(talus_bake PRIVATE regolith_core)
 endif()
 
 if(REGOLITH_BUILD_TESTS)
@@ -119,6 +130,7 @@ if(REGOLITH_BUILD_TESTS)
 		tests/test_patch.cpp
 		tests/test_select.cpp
 		tests/test_synth.cpp
+		tests/test_talus.cpp
 		tests/test_tiles.cpp
 		tests/test_volume_edits.cpp
 	)
@@ -148,6 +160,7 @@ if(REGOLITH_BUILD_GDEXTENSION)
 		gdext/fixed_carrier.cpp
 		gdext/rd_util.cpp
 		gdext/regolith_clouds.cpp
+		gdext/regolith_talus.cpp
 		gdext/regolith_editor.cpp
 		gdext/regolith_engine.cpp
 		gdext/regolith_volume.cpp
@@ -176,6 +189,8 @@ if(REGOLITH_BUILD_GDEXTENSION)
 			regolith_air_common.glsli regolith_air_transmittance.glsl regolith_air_multiscatter.glsl
 			regolith_air_skyview.glsl regolith_air_aerial.glsl regolith_air_composite.glsl
 			regolith_air_ambient.glsl regolith_air_irradiance.glsl regolith_sky_objects.glsli
+			regolith_talus_common.glsli regolith_talus_clear.glsl regolith_talus_pyramid.glsl regolith_talus_cull.glsl
+			regolith_talus_raster.glsl regolith_talus_shade.glsl
 			regolith_stars.res regolith_milkyway.res)
 		configure_file(addon/${f} "${REGOLITH_ADDON_DIR}/${f}" COPYONLY)
 	endforeach()

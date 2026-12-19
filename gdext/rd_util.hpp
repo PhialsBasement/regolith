@@ -31,6 +31,8 @@ std::vector<RID> mip_views(RD *p_rd, RID p_tex, int p_mips, RD::TextureSliceType
 // res://addons/regolith/NAME.glsl, #include lines inlined; the
 // importer's SPIR-V in an exported game. Invalid on error.
 RID compile(RD *p_rd, const String &p_name);
+// the same for a vertex and fragment shader: "#[vertex]" then "#[fragment]"
+RID compile_raster(RD *p_rd, const String &p_name);
 RID make_sampler(RD *p_rd, bool p_linear, RD::SamplerRepeatMode p_u, RD::SamplerRepeatMode p_vw);
 Ref<RDUniform> uniform(RD::UniformType p_type, int p_binding, RID p_a, RID p_b = RID());
 Ref<RDUniform> image(int p_binding, RID p_tex);

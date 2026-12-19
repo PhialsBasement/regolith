@@ -4,3 +4,6 @@
 [submodule "thirdparty/zstd"]
 	path = thirdparty/zstd
 	url = https://github.com/facebook/zstd
+[submodule "thirdparty/meshoptimizer"]
+	path = thirdparty/meshoptimizer
+	url = https://github.com/zeux/meshoptimizer.git
