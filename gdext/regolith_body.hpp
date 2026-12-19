@@ -88,6 +88,12 @@ public:
 	// Surface radius under a direction; p_exact produces the
 	// finest tile synchronously, otherwise the deepest cached.
 	double surface_radius(const regolith::DVec3 &p_dir, bool p_exact);
+	// Body-fixed ground radius (m) at each lat/lon (deg, pairs), from the
+	// tile at p_level (-1: collision_level, the final ground with all its
+	// synthesis), made on the calling thread if not cached: slow the first
+	// time over new ground. The generated ground only, not volume edits;
+	// NaN where there is no tile. Empty for an odd-sized array.
+	PackedFloat64Array get_ground_radii(const PackedFloat64Array &p_latlon_deg, int p_level = -1);
 	// How much of the sun's disc (p_sun, body-fixed) clears the terrain
 	// at p_dir, 0..1, from the finest horizon page a worker has made
 	// there (levels 0-3 always have one); NaN before the pack opens.
@@ -176,6 +182,7 @@ protected:
 	static void _bind_methods();
 
 private:
+	double radius_from_level(const regolith::DVec3 &p_dir, int p_level);
 	struct Page {
 		int layer = -1;
 		uint64_t used = 0;

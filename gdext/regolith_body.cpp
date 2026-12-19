@@ -405,6 +405,7 @@ void RegolithBody::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_stats"), &RegolithBody::get_stats);
 	ClassDB::bind_method(D_METHOD("get_geology", "lat_deg", "lon_deg"), &RegolithBody::get_geology);
 	ClassDB::bind_method(D_METHOD("r_ref"), &RegolithBody::r_ref);
+	ClassDB::bind_method(D_METHOD("get_ground_radii", "latlon_deg", "level"), &RegolithBody::get_ground_radii, DEFVAL(-1));
 	ClassDB::bind_method(D_METHOD("set_synthesis", "profile"), &RegolithBody::set_synthesis);
 	ClassDB::bind_method(D_METHOD("get_synthesis"), &RegolithBody::get_synthesis);
 	ClassDB::bind_method(D_METHOD("set_dark_map_path", "path"), &RegolithBody::set_dark_map_path);
@@ -579,18 +580,52 @@ bool RegolithBody::ensure_open() {
 	return true;
 }
 
+// The ground radius under p_dir from the tile at p_level, made now if not
+// cached; NaN without one.
+double RegolithBody::radius_from_level(const DVec3 &p_dir, int p_level) {
+	const regolith::FaceCoord fc = regolith::dir_to_face(p_dir);
+	const HeightTilePtr tile = loader_->produce(key_at(fc, p_level));
+	return tile ? source_.r_ref() + sample_tile(*tile, source_.layout(), fc) : std::numeric_limits<double>::quiet_NaN();
+}
+
+PackedFloat64Array RegolithBody::get_ground_radii(const PackedFloat64Array &p_latlon_deg, int p_level) {
+	PackedFloat64Array out;
+	if (p_latlon_deg.size() % 2 != 0) {
+		ERR_PRINT_ONCE("RegolithBody.get_ground_radii: latlon_deg holds lat, lon pairs; got an odd count.");
+		return out;
+	}
+	const int64_t n = p_latlon_deg.size() / 2;
+	out.resize(n);
+	if (!ensure_open()) {
+		out.fill(std::numeric_limits<double>::quiet_NaN());
+		return out;
+	}
+	const int level = p_level < 0 ? collision_level_ : std::min(p_level, max_level_);
+	constexpr double DEG = std::numbers::pi / 180.0;
+	const double *ll = p_latlon_deg.ptr();
+	double *w = out.ptrw();
+	for (int64_t i = 0; i < n; ++i) {
+		const double lat = ll[i * 2] * DEG, lon = ll[i * 2 + 1] * DEG;
+		if (!std::isfinite(lat) || !std::isfinite(lon)) {
+			w[i] = std::numeric_limits<double>::quiet_NaN();
+			continue;
+		}
+		w[i] = radius_from_level(DVec3(std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)), level);
+	}
+	return out;
+}
+
 double RegolithBody::surface_radius(const DVec3 &p_dir, bool p_exact) {
 	if (!ensure_open()) {
 		return 0.0;
 	}
+	if (p_exact) {
+		return radius_from_level(p_dir, collision_level_);
+	}
 	const regolith::FaceCoord fc = regolith::dir_to_face(p_dir);
 	HeightTilePtr tile;
-	if (p_exact) {
-		tile = loader_->produce(key_at(fc, collision_level_));
-	} else {
-		for (int level = collision_level_; level >= 0 && !tile; --level) {
-			tile = cache_->get(key_at(fc, level));
-		}
+	for (int level = collision_level_; level >= 0 && !tile; --level) {
+		tile = cache_->get(key_at(fc, level));
 	}
 	if (!tile) {
 		return std::numeric_limits<double>::quiet_NaN();
