@@ -10,7 +10,6 @@
 #include <cstring>
 
 #include <godot_cpp/classes/camera3d.hpp>
-#include <godot_cpp/classes/compositor.hpp>
 #include <godot_cpp/classes/directional_light3d.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/environment.hpp>
@@ -20,7 +19,6 @@
 #include <godot_cpp/classes/rd_shader_source.hpp>
 #include <godot_cpp/classes/rd_shader_spirv.hpp>
 #include <godot_cpp/classes/rd_texture_format.hpp>
-#include <godot_cpp/classes/rd_texture_view.hpp>
 #include <godot_cpp/classes/rd_uniform.hpp>
 #include <godot_cpp/classes/render_scene_buffers_rd.hpp>
 #include <godot_cpp/classes/render_scene_data.hpp>
@@ -117,16 +115,6 @@ void RegolithCloudEffect::set_field(Field &&p_field) {
 	field_dirty_ = true;
 }
 
-std::vector<RID> RegolithCloudEffect::mip_views(RID p_tex, int p_mips) {
-	std::vector<RID> out;
-	for (int m = 0; m < p_mips; ++m) {
-		Ref<RDTextureView> v;
-		v.instantiate();
-		out.push_back(rd_->texture_create_shared_from_slice(v, p_tex, 0, uint32_t(m), 1, RD::TEXTURE_SLICE_3D));
-	}
-	return out;
-}
-
 bool RegolithCloudEffect::ensure(RD *p_rd) {
 	if (failed_) {
 		return false;
@@ -155,8 +143,8 @@ bool RegolithCloudEffect::ensure(RD *p_rd) {
 	params_ = rd_->uniform_buffer_create(1024);
 	shape_tex_ = make_storage(rd_, RD::DATA_FORMAT_R8G8B8A8_UNORM, SHAPE_N, SHAPE_N, SHAPE_N, SHAPE_MIPS);
 	detail_tex_ = make_storage(rd_, RD::DATA_FORMAT_R8G8B8A8_UNORM, DETAIL_N, DETAIL_N, DETAIL_N, DETAIL_MIPS);
-	shape_mips_ = mip_views(shape_tex_, SHAPE_MIPS);
-	detail_mips_ = mip_views(detail_tex_, DETAIL_MIPS);
+	shape_mips_ = mip_views(rd_, shape_tex_, SHAPE_MIPS, RD::TEXTURE_SLICE_3D);
+	detail_mips_ = mip_views(rd_, detail_tex_, DETAIL_MIPS, RD::TEXTURE_SLICE_3D);
 	for (RID &l : light_) {
 		l = make_storage(rd_, RD::DATA_FORMAT_R16G16_SFLOAT, LIGHT_XY, LIGHT_XY, LIGHT_Z);
 	}
@@ -471,17 +459,7 @@ void RegolithClouds::_ready() {
 }
 
 void RegolithClouds::detach() {
-	// by id: the camera may have been freed since attach
-	Camera3D *cam = Object::cast_to<Camera3D>(ObjectDB::get_instance(attached_id_));
-	attached_id_ = 0;
-	if (cam && effect_.is_valid()) {
-		Ref<Compositor> c = cam->get_compositor();
-		if (c.is_valid()) {
-			TypedArray<Ref<CompositorEffect>> fx = c->get_compositor_effects();
-			fx.erase(effect_);
-			c->set_compositor_effects(fx);
-		}
-	}
+	camera_.detach(effect_);
 }
 
 void RegolithClouds::set_enabled(bool p_v) {
@@ -496,19 +474,7 @@ void RegolithClouds::_exit_tree() {
 }
 
 void RegolithClouds::attach(Camera3D *p_cam) {
-	if (p_cam->get_instance_id() == attached_id_) {
-		return;
-	}
-	detach();
-	Ref<Compositor> c = p_cam->get_compositor();
-	if (c.is_null()) {
-		c.instantiate();
-		p_cam->set_compositor(c);
-	}
-	TypedArray<Ref<CompositorEffect>> fx = c->get_compositor_effects();
-	fx.push_back(effect_);
-	c->set_compositor_effects(fx);
-	attached_id_ = p_cam->get_instance_id();
+	camera_.attach(p_cam, effect_);
 }
 
 namespace {

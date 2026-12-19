@@ -9,7 +9,6 @@
 #include <numbers>
 
 #include <godot_cpp/classes/camera3d.hpp>
-#include <godot_cpp/classes/compositor.hpp>
 #include <godot_cpp/classes/directional_light3d.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/environment.hpp>
@@ -675,19 +674,7 @@ void RegolithAtmosphere::_ready() {
 }
 
 void RegolithAtmosphere::attach(Camera3D *p_cam) {
-	if (p_cam->get_instance_id() == attached_id_) {
-		return;
-	}
-	detach();
-	Ref<Compositor> c = p_cam->get_compositor();
-	if (c.is_null()) {
-		c.instantiate();
-		p_cam->set_compositor(c);
-	}
-	TypedArray<Ref<CompositorEffect>> fx = c->get_compositor_effects();
-	fx.push_back(effect_);
-	c->set_compositor_effects(fx);
-	attached_id_ = p_cam->get_instance_id();
+	camera_.attach(p_cam, effect_);
 }
 
 // The dominant body's own air draws the sky and sets the sun; any
@@ -708,18 +695,7 @@ bool RegolithAtmosphere::steps_aside(RegolithSystem *p_sys, RegolithBody *p_body
 }
 
 void RegolithAtmosphere::detach() {
-	// by id: the camera may have been freed since attach
-	Camera3D *cam = Object::cast_to<Camera3D>(ObjectDB::get_instance(attached_id_));
-	attached_id_ = 0;
-	if (!cam) {
-		return;
-	}
-	Ref<Compositor> c = cam->get_compositor();
-	if (c.is_valid()) {
-		TypedArray<Ref<CompositorEffect>> fx = c->get_compositor_effects();
-		fx.erase(effect_);
-		c->set_compositor_effects(fx);
-	}
+	camera_.detach(effect_);
 }
 
 void RegolithAtmosphere::_exit_tree() {

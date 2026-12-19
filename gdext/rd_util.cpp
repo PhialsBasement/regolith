@@ -91,6 +91,16 @@ RID make_storage(RD *p_rd, RD::DataFormat p_format, int p_w, int p_h, int p_d, i
 	return p_rd->texture_create(f, v);
 }
 
+std::vector<RID> mip_views(RD *p_rd, RID p_tex, int p_mips, RD::TextureSliceType p_slice) {
+	std::vector<RID> out;
+	for (int m = 0; m < p_mips; ++m) {
+		Ref<RDTextureView> v;
+		v.instantiate();
+		out.push_back(p_rd->texture_create_shared_from_slice(v, p_tex, 0, uint32_t(m), 1, p_slice));
+	}
+	return out;
+}
+
 RID compile(RD *p_rd, const String &p_name) {
 	const String path = String(DIR) + p_name + ".glsl";
 	const String code = source_of(path);

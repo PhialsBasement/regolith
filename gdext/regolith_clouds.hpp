@@ -20,6 +20,7 @@
 #include <godot_cpp/variant/vector2i.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 
+#include "camera_effect.hpp"
 #include "regolith/vec.hpp"
 
 namespace godot {
@@ -93,7 +94,6 @@ private:
 	void free_all();
 	int pick_job(const Frame &p_f, double p_now) const;
 	void anchor(int p_k, const regolith::DVec3 &p_dir);
-	std::vector<RID> mip_views(RID p_tex, int p_mips);
 
 	std::mutex mutex_;
 	Frame frame_;
@@ -186,7 +186,7 @@ private:
 	NodePath system_path_, body_path_, weather_path_, sun_path_, atmosphere_path_;
 	RegolithCloudEffect::Look look_;
 	Ref<RegolithCloudEffect> effect_;
-	uint64_t attached_id_ = 0; // instance id: the camera can be freed under us
+	CameraEffect camera_;
 	uint64_t field_version_ = 0;
 	regolith::DVec3 drift_;
 	double last_time_ = -1.0;

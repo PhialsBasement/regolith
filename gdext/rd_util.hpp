@@ -26,6 +26,8 @@ PackedByteArray bytes_of(const void *p_data, size_t p_size);
 RID make_texture(RD *p_rd, RD::DataFormat p_format, int p_w, int p_h, int p_d, const PackedByteArray &p_data);
 // a storage and sampled texture; 6 layers make a cube map
 RID make_storage(RD *p_rd, RD::DataFormat p_format, int p_w, int p_h, int p_d, int p_mips = 1, int p_layers = 1);
+// one view per mip of p_tex, for writing a mip chain
+std::vector<RID> mip_views(RD *p_rd, RID p_tex, int p_mips, RD::TextureSliceType p_slice);
 // res://addons/regolith/NAME.glsl, #include lines inlined; the
 // importer's SPIR-V in an exported game. Invalid on error.
 RID compile(RD *p_rd, const String &p_name);

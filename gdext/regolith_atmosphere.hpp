@@ -26,6 +26,7 @@
 
 #include <godot_cpp/variant/packed_string_array.hpp>
 
+#include "camera_effect.hpp"
 #include "regolith/air.hpp"
 #include "regolith/orbit.hpp"
 #include "regolith/vec.hpp"
@@ -217,7 +218,7 @@ private:
 	double fog_density_ = 0.0;
 
 	Ref<RegolithAirEffect> effect_;
-	uint64_t attached_id_ = 0; // instance id: the camera can be freed under us
+	CameraEffect camera_;
 	// the effect's tables, as textures the terrain can sample
 	Ref<Texture2DRD> air_t_tex_, air_e_tex_;
 	double sky_thin_ = 1.0;
