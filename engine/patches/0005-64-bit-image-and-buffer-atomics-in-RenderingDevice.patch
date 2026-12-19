@@ -1,0 +1,145 @@
+From: PhialsBasement <155454343+PhialsBasement@users.noreply.github.com>
+Subject: [PATCH] 64-bit image and buffer atomics in RenderingDevice
+
+A compute rasteriser writes depth and triangle id in one 64-bit
+atomicMax on an R64_UINT storage image. Vulkan needs
+VK_KHR_shader_atomic_int64 and VK_EXT_shader_image_atomic_int64 for
+that, and Godot asked for neither. Both are requested as optional
+extensions, their features enabled when the GPU has them, and
+RenderingDevice.has_feature(SUPPORTS_IMAGE_ATOMIC_64_BIT) reports it.
+Other drivers report false.
+---
+diff --git a/doc/classes/RenderingDevice.xml b/doc/classes/RenderingDevice.xml
+index 8fc95b270c..bce61203ed 100644
+--- a/doc/classes/RenderingDevice.xml
++++ b/doc/classes/RenderingDevice.xml
+@@ -2847,6 +2847,9 @@
+ 		<constant name="SUPPORTS_HDR_OUTPUT" value="13" enum="Features">
+ 			Support for high dynamic range (HDR) output.
+ 		</constant>
++		<constant name="SUPPORTS_IMAGE_ATOMIC_64_BIT" value="14" enum="Features">
++			Support for 64-bit integer atomic operations on storage images ([constant DATA_FORMAT_R64_UINT]) and storage buffers. Shaders use them through the [code]GL_EXT_shader_image_int64[/code] and [code]GL_EXT_shader_atomic_int64[/code] extensions.
++		</constant>
+ 		<constant name="LIMIT_MAX_BOUND_UNIFORM_SETS" value="0" enum="Limit">
+ 			Maximum number of uniform sets that can be bound at a given time.
+ 		</constant>
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+index 4976fe2e7a..b3d2aee8df 100644
+--- a/drivers/vulkan/rendering_device_driver_vulkan.cpp
++++ b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+@@ -617,6 +617,8 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
+ 
+ 	_register_requested_device_extension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME, false);
+ 	_register_requested_device_extension(VK_KHR_SHADER_CLOCK_EXTENSION_NAME, false);
++	_register_requested_device_extension(VK_KHR_SHADER_ATOMIC_INT64_EXTENSION_NAME, false);
++	_register_requested_device_extension(VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME, false);
+ 
+ 	uint32_t device_extension_count = 0;
+ 	VkResult err = vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &device_extension_count, nullptr);
+@@ -917,6 +919,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
+ 		VkPhysicalDeviceRayTracingPipelineFeaturesKHR raytracing_pipeline_features = {};
+ 		VkPhysicalDeviceSynchronization2FeaturesKHR sync_2_features = {};
+ 		VkPhysicalDeviceRayTracingValidationFeaturesNV raytracing_validation_features = {};
++		VkPhysicalDeviceShaderAtomicInt64FeaturesKHR atomic_int64_features = {};
++		VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT image_atomic_int64_features = {};
+ 
+ 		const bool use_1_2_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_2;
+ 		if (use_1_2_features) {
+@@ -1007,11 +1011,27 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
+ 			next_features = &sync_2_features;
+ 		}
+ 
++		if (enabled_device_extension_names.has(VK_KHR_SHADER_ATOMIC_INT64_EXTENSION_NAME)) {
++			atomic_int64_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES_KHR;
++			atomic_int64_features.pNext = next_features;
++			next_features = &atomic_int64_features;
++		}
++
++		if (enabled_device_extension_names.has(VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME)) {
++			image_atomic_int64_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT;
++			image_atomic_int64_features.pNext = next_features;
++			next_features = &image_atomic_int64_features;
++		}
++
+ 		VkPhysicalDeviceFeatures2 device_features_2 = {};
+ 		device_features_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+ 		device_features_2.pNext = next_features;
+ 		functions.GetPhysicalDeviceFeatures2(physical_device, &device_features_2);
+ 
++		// 64-bit atomics on storage buffers and images, for compute rasterisers
++		buffer_atomic_int64_support = atomic_int64_features.shaderBufferInt64Atomics;
++		image_atomic_int64_support = image_atomic_int64_features.shaderImageInt64Atomics;
++
+ 		if (use_1_2_features) {
+ #ifdef MACOS_ENABLED
+ 			ERR_FAIL_COND_V_MSG(!device_features_vk_1_2.shaderSampledImageArrayNonUniformIndexing, ERR_CANT_CREATE, "Your GPU doesn't support shaderSampledImageArrayNonUniformIndexing which is required to use the Vulkan-based renderers in Godot.");
+@@ -1484,6 +1504,22 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
+ 		}
+ 	}
+ 
++	VkPhysicalDeviceShaderAtomicInt64FeaturesKHR atomic_int64_features = {};
++	if (buffer_atomic_int64_support) {
++		atomic_int64_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES_KHR;
++		atomic_int64_features.pNext = create_info_next;
++		atomic_int64_features.shaderBufferInt64Atomics = VK_TRUE;
++		create_info_next = &atomic_int64_features;
++	}
++
++	VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT image_atomic_int64_features = {};
++	if (image_atomic_int64_support) {
++		image_atomic_int64_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT;
++		image_atomic_int64_features.pNext = create_info_next;
++		image_atomic_int64_features.shaderImageInt64Atomics = VK_TRUE;
++		create_info_next = &image_atomic_int64_features;
++	}
++
+ 	// GPU cycle counters for the scene shader section profiler
+ 	VkPhysicalDeviceShaderClockFeaturesKHR shader_clock_features = {};
+ 	if (enabled_device_extension_names.has(VK_KHR_SHADER_CLOCK_EXTENSION_NAME)) {
+@@ -7411,6 +7447,9 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
+ #endif
+ 		case SUPPORTS_VULKAN_MEMORY_MODEL:
+ 			return vulkan_memory_model_support && vulkan_memory_model_device_scope_support;
++		case SUPPORTS_IMAGE_ATOMIC_64_BIT:
++			// SPIR-V's Int64Atomics capability needs the buffer feature too
++			return physical_device_features.shaderInt64 && buffer_atomic_int64_support && image_atomic_int64_support;
+ 		case SUPPORTS_FRAMEBUFFER_DEPTH_RESOLVE:
+ 			return framebuffer_depth_resolve;
+ 		case SUPPORTS_POINT_SIZE:
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.h b/drivers/vulkan/rendering_device_driver_vulkan.h
+index 6d17386d4e..c23aa71ab6 100644
+--- a/drivers/vulkan/rendering_device_driver_vulkan.h
++++ b/drivers/vulkan/rendering_device_driver_vulkan.h
+@@ -162,6 +162,8 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
+ 	bool buffer_device_address_support = false;
+ 	bool vulkan_memory_model_support = false;
+ 	bool vulkan_memory_model_device_scope_support = false;
++	bool buffer_atomic_int64_support = false;
++	bool image_atomic_int64_support = false;
+ 	AccelerationStructureCapabilities acceleration_structure_capabilities;
+ 	bool ray_query_support = false;
+ 	RaytracingCapabilities raytracing_capabilities;
+diff --git a/servers/rendering/rendering_device.cpp b/servers/rendering/rendering_device.cpp
+index d9bd992471..c22c96b940 100644
+--- a/servers/rendering/rendering_device.cpp
++++ b/servers/rendering/rendering_device.cpp
+@@ -9803,6 +9803,7 @@ void RenderingDevice::_bind_methods() {
+ 	BIND_ENUM_CONSTANT(SUPPORTS_RAY_QUERY);
+ 	BIND_ENUM_CONSTANT(SUPPORTS_RAYTRACING_PIPELINE);
+ 	BIND_ENUM_CONSTANT(SUPPORTS_HDR_OUTPUT);
++	BIND_ENUM_CONSTANT(SUPPORTS_IMAGE_ATOMIC_64_BIT);
+ 
+ 	BIND_ENUM_CONSTANT(LIMIT_MAX_BOUND_UNIFORM_SETS);
+ 	BIND_ENUM_CONSTANT(LIMIT_MAX_FRAMEBUFFER_COLOR_ATTACHMENTS);
+diff --git a/servers/rendering/rendering_device_commons.h b/servers/rendering/rendering_device_commons.h
+index fd7b65b246..87abd886ed 100644
+--- a/servers/rendering/rendering_device_commons.h
++++ b/servers/rendering/rendering_device_commons.h
+@@ -1036,6 +1036,7 @@ public:
+ 		SUPPORTS_RAY_QUERY,
+ 		SUPPORTS_RAYTRACING_PIPELINE,
+ 		SUPPORTS_HDR_OUTPUT,
++		SUPPORTS_IMAGE_ATOMIC_64_BIT,
+ 	};
+ 
+ 	enum SubgroupOperations {
