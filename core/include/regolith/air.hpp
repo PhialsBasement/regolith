@@ -68,4 +68,16 @@ double speed_of_sound(double p_temperature_k, double p_r_gas, double p_gamma);
 // The CPU twin of the transmittance LUT.
 RGB air_transmittance(const AirModel &p_air, double p_r, double p_mu);
 
+// The sun under clouds of optical depth p_tau over the eye, as shares of
+// the sun on level ground above them: the direct beam (Beer-Lambert), and
+// the daylight the cloudy part of the sky sheds on level ground. Cover is
+// 1 - e^-tau. A cloud's underside is as bright as the light the layer lets
+// through (two-stream, conservative: 1 / (1 + 3/4 (1 - g) tau), Bohren 1987),
+// a broken cloud's sunlit sides no brighter than its albedo.
+struct CloudLight {
+	double direct = 1.0;
+	double sky = 0.0;
+};
+CloudLight cloud_light(double p_tau);
+
 } // namespace regolith

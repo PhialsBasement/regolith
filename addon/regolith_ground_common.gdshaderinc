@@ -33,6 +33,7 @@ uniform sampler2D air_e : filter_linear, repeat_disable;
 uniform vec4 air_shape = vec4(0.0); // table base, top, datum, r_ref
 uniform float sun_top = 0.0; // the sun's energy above the air
 uniform float beam_share = 1.0; // of the direct sun the cloud over the eye lets through
+uniform float cloud_sky = 0.0; // of the sun, the daylight the cloudy sky sheds on level ground
 // A body the camera is not at (RegolithSystem): lit by the sun at its own
 // distance, not by the light, whose energy follows the camera's body
 uniform bool far_sun = false;
@@ -115,7 +116,9 @@ vec3 air_emission(vec3 p_body_dir, float p_rho, vec3 p_albedo, vec3 p_normal_vie
 	vec3 sky = textureLod(air_e, air_e_uv(rr, mu), 0.0).rgb;
 	float dome = 0.5 + 0.5 * dot(p_normal_view, p_up_view);
 	vec3 bounce = p_albedo * (tr * max(mu, 0.0) + sky);
-	return p_albedo * ((sky * dome + bounce * (1.0 - dome)) * sun_top + night_glow * dome);
+	// the cloudy sky's daylight: the sun through the air here, shed by the clouds above
+	vec3 overcast = tr * max(mu, 0.0) * cloud_sky;
+	return p_albedo * ((sky * dome + bounce * (1.0 - dome) + overcast * dome) * sun_top + night_glow * dome);
 }
 
 // How wet the ground is at body-fixed direction p_dir, 0..1.

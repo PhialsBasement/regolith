@@ -867,6 +867,7 @@ void RegolithAtmosphere::_process(double p_delta) {
 		body->set_material_param("air_shape", Vector4(real_t(t_base), real_t(t_top), real_t(t_datum), real_t(body->r_ref())));
 		body->set_material_param("sun_top", real_t(sun_energy_ * exposure_ * sys->get_sun_visible()));
 		body->set_material_param("beam_share", real_t(cloud_beam_));
+		body->set_material_param("cloud_sky", real_t(cloud_sky_));
 		// airglow overhead lights the night ground: pi L, in suns at
 		// 1 AU, at the eye's gain; no air, no glow
 		const real_t glow = has_air ? real_t(f.star_scale * airglow_) : real_t(0.0);
@@ -884,7 +885,11 @@ void RegolithAtmosphere::_process(double p_delta) {
 
 	// ambient: the sky and the sunlit ground, from the GPU
 	Ref<Environment> env = get_viewport()->get_world_3d()->get_environment();
-	const Vector3 mean = effect_->ambient_mean() * real_t(sun_energy_ * exposure_);
+	Vector3 mean = effect_->ambient_mean() * real_t(sun_energy_ * exposure_);
+	// the cloudy sky's daylight: its irradiance on level ground, from the
+	// upper half of the sky, so half of it averaged over every normal
+	const double overcast = 0.5 * cloud_sky_ * std::max(mu_s, 0.0) * sun_over_clouds_;
+	mean += Vector3(sun_color_.r, sun_color_.g, sun_color_.b) * real_t(overcast);
 	if (env.is_valid()) {
 		env->set_ambient_light_color(Color(mean.x, mean.y, mean.z));
 	}

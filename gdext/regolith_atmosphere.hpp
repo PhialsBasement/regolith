@@ -135,6 +135,9 @@ public:
 	// the share of the direct sun the cloud over the eye lets through
 	// (a weather sets it; 1 without one)
 	void set_cloud_beam(double p_v) { cloud_beam_ = std::clamp(p_v, 0.0, 1.0); }
+	// the daylight the cloudy part of the sky sheds on level ground, as a
+	// share of the sun's (a weather sets it; 0 without one)
+	void set_cloud_sky(double p_v) { cloud_sky_ = std::clamp(p_v, 0.0, 1.0); }
 	// the sun light's energy before the cloud took its share: what the
 	// clouds themselves are lit by (they shade themselves)
 	double get_sun_over_clouds() const { return sun_over_clouds_; }
@@ -201,6 +204,7 @@ private:
 	regolith::AirModel custom_; // per metre, heights in metres
 	double dust_tau_ = 0.35;
 	double cloud_beam_ = 1.0;
+	double cloud_sky_ = 0.0;
 	double sun_over_clouds_ = 0.0;
 	// the share of dust_tau the air renders: a game's look over
 	// the optical depth its weather reports; 1 renders it as given

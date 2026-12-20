@@ -164,3 +164,41 @@ TEST_CASE(air_transmittance_from_far_outside_the_air) {
 	CHECK(clear[0] == 1.0 && clear[1] == 1.0 && clear[2] == 1.0);
 	CHECK(blocked[1] == 0.0);
 }
+
+// Clouds: the direct beam and the cloudy sky's daylight under clouds of optical depth tau.
+constexpr double CLOUD_TOLERANCE = 1e-9;
+constexpr double CLOUD_ALBEDO = 0.75; // air.cpp's
+
+TEST_CASE(a_clear_sky_lets_the_whole_beam_through_and_adds_no_cloud_light) {
+	const CloudLight clear = cloud_light(0.0);
+	CHECK(std::fabs(clear.direct - 1.0) < CLOUD_TOLERANCE);
+	CHECK(std::fabs(clear.sky) < CLOUD_TOLERANCE);
+}
+
+TEST_CASE(broken_cloud_lights_the_ground_by_its_cover_and_albedo) {
+	// tau 1.45, as over the user's Prima Terra spot: cover 1 - e^-1.45 = 0.765,
+	// the layer lets 0.86 through, so its sides shine at the albedo, 0.75
+	constexpr double BROKEN_TAU = 1.45;
+	const double expected = (1.0 - std::exp(-BROKEN_TAU)) * CLOUD_ALBEDO;
+	const CloudLight broken = cloud_light(BROKEN_TAU);
+	CHECK(std::fabs(broken.sky - expected) < CLOUD_TOLERANCE);
+	std::printf("  tau %.2f: direct %.3f, cloud sky %.3f of the sun\n", BROKEN_TAU, broken.direct, broken.sky);
+}
+
+TEST_CASE(a_thick_overcast_is_as_bright_as_the_light_it_lets_through) {
+	// tau 10: two-stream with g = 0.85 passes 1 / (1 + 0.75 x 0.15 x 10) = 0.4706
+	constexpr double THICK_TAU = 10.0;
+	const double expected = (1.0 - std::exp(-THICK_TAU)) / (1.0 + 0.75 * 0.15 * THICK_TAU);
+	const CloudLight overcast = cloud_light(THICK_TAU);
+	CHECK(std::fabs(overcast.direct - std::exp(-THICK_TAU)) < CLOUD_TOLERANCE);
+	CHECK(std::fabs(overcast.sky - expected) < CLOUD_TOLERANCE);
+}
+
+TEST_CASE(bad_cloud_depths_read_as_clear_sky) {
+	const double bad_depths[] = { -1.0, std::nan(""), -HUGE_VAL };
+	for (double bad : bad_depths) {
+		const CloudLight t = cloud_light(bad);
+		CHECK(std::fabs(t.direct - 1.0) < CLOUD_TOLERANCE);
+		CHECK(std::fabs(t.sky) < CLOUD_TOLERANCE);
+	}
+}

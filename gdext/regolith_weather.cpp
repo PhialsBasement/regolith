@@ -612,7 +612,10 @@ void RegolithWeather::_process(double p_delta) {
 		cloud_eased_ = cloud_eased_ < 0.0 ? cloud : cloud_eased_ + (cloud - cloud_eased_) * k;
 		if (RegolithAtmosphere *atmo = Object::cast_to<RegolithAtmosphere>(get_node_or_null(atmosphere_path_))) {
 			atmo->set_dust_tau(tau_eased_);
-			atmo->set_cloud_beam(std::exp(-std::max(cloud_eased_ - THIN_CLOUD_TAU, 0.0)));
+			// the beam it lets through (thin cloud passes it whole), and the
+			// daylight the cloudy sky around sheds
+			atmo->set_cloud_beam(regolith::cloud_light(cloud_eased_ - THIN_CLOUD_TAU).direct);
+			atmo->set_cloud_sky(regolith::cloud_light(cloud_eased_).sky);
 		}
 	}
 }

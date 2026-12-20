@@ -148,4 +148,18 @@ double speed_of_sound(double p_temperature_k, double p_r_gas, double p_gamma) {
 	return std::sqrt(p_gamma * p_r_gas * p_temperature_k);
 }
 
+CloudLight cloud_light(double p_tau) {
+	// water cloud droplets' asymmetry parameter: mostly forward scattering
+	constexpr double CLOUD_ASYMMETRY = 0.85;
+	// a sunlit cloud's albedo, Lambertian
+	constexpr double CLOUD_ALBEDO = 0.75;
+	const double tau = std::isfinite(p_tau) ? std::max(p_tau, 0.0) : 0.0;
+	CloudLight out;
+	out.direct = std::exp(-tau);
+	const double cover = 1.0 - out.direct;
+	const double through = 1.0 / (1.0 + 0.75 * (1.0 - CLOUD_ASYMMETRY) * tau);
+	out.sky = cover * std::min(CLOUD_ALBEDO, through);
+	return out;
+}
+
 } // namespace regolith
