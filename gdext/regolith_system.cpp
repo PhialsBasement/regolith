@@ -1489,6 +1489,19 @@ void RegolithSystem::update_sun() {
 	Camera3D *cam = get_viewport() ? get_viewport()->get_camera_3d() : nullptr;
 	sun_visible_ = cam ? get_eclipse_visibility(cam->get_global_position()) : 1.0;
 	sun->set_param(Light3D::PARAM_ENERGY, real_t(sun_energy_ * sun_visible_ * get_sun_scale()));
+	light_far_bodies();
+}
+
+// The light's energy follows the camera (its eclipses, and its body's air
+// and night through RegolithAtmosphere): a body seen from elsewhere takes
+// the sun at its own distance instead.
+void RegolithSystem::light_far_bodies() {
+	for (RegolithBody *b : bodies_) {
+		const bool far = b != dominant_;
+		const double scale = sun_scale_at(central_heliocentric(time_) * AU + pose_of(b).position);
+		b->set_material_param("far_sun", far);
+		b->set_material_param("far_sun_energy", far ? real_t(sun_energy_ * scale) : real_t(0.0));
+	}
 }
 
 double RegolithSystem::get_eclipse_visibility(const Vector3 &p_pos) const {
@@ -1524,9 +1537,13 @@ DVec3 RegolithSystem::camera_heliocentric() const {
 }
 
 double RegolithSystem::get_sun_scale() const {
+	return sun_scale_at(camera_heliocentric());
+}
+
+double RegolithSystem::sun_scale_at(const DVec3 &p_heliocentric) const {
 	// the light's energy is the central body's: inverse square
 	const double d0 = regolith::length(central_heliocentric(time_) * AU);
-	const double d = std::max(regolith::length(camera_heliocentric()), 1e9);
+	const double d = std::max(regolith::length(p_heliocentric), 1e9);
 	return (d0 * d0) / (d * d);
 }
 

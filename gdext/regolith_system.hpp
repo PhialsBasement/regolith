@@ -282,6 +282,10 @@ private:
 	void setup_passes();
 	void update_passes(Camera3D *p_cam);
 	void update_sun();
+	// each body the camera is not at: its sun at its own distance (far_sun)
+	void light_far_bodies();
+	// the light's energy scale for a point at p_heliocentric (m): inverse square
+	double sun_scale_at(const regolith::DVec3 &p_heliocentric) const;
 
 	NodePath body_path_;
 	NodePath focus_path_;

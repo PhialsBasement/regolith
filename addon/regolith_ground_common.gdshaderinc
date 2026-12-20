@@ -33,6 +33,10 @@ uniform sampler2D air_e : filter_linear, repeat_disable;
 uniform vec4 air_shape = vec4(0.0); // table base, top, datum, r_ref
 uniform float sun_top = 0.0; // the sun's energy above the air
 uniform float beam_share = 1.0; // of the direct sun the cloud over the eye lets through
+// A body the camera is not at (RegolithSystem): lit by the sun at its own
+// distance, not by the light, whose energy follows the camera's body
+uniform bool far_sun = false;
+uniform float far_sun_energy = 0.0;
 // the ground's wetness (RegolithWeather), equirect: column 0 at lon -180, row 0 north
 uniform sampler2D wetness_map : filter_linear, repeat_enable;
 uniform bool wetness_on = false;
@@ -151,7 +155,8 @@ void light() {
 	float direct = 1.0;
 	// the physical air: the sun through it here, the sky as above
 	bool own_sun = air_on && LIGHT_IS_DIRECTIONAL;
-	if (LIGHT_IS_DIRECTIONAL && !own_sun && dust_tau > 0.0) {
+	bool far_light = far_sun && LIGHT_IS_DIRECTIONAL && !own_sun;
+	if (LIGHT_IS_DIRECTIONAL && !own_sun && !far_light && dust_tau > 0.0) {
 		float s_e = dot(LIGHT, v_up_view);
 		direct = exp(-dust_tau / max(s_e + 0.05, 0.05));
 		// most dust scatter is forward: about 3/4 reaches the ground
@@ -170,7 +175,13 @@ void light() {
 		float fd90m1 = 2.0 * ldh * ldh * r - 0.5;
 		float fl = 1.0 + fd90m1 * pow(1.0 - ndl, 5.0);
 		float fv = 1.0 + fd90m1 * pow(1.0 - ndv, 5.0);
-		vec3 lit = own_sun ? sun_top * PI * v_sun_t * ATTENUATION * v_sun_vis * beam_share : LIGHT_COLOR * ATTENUATION * vis;
+		vec3 lit = LIGHT_COLOR * ATTENUATION * vis;
+		if (own_sun) {
+			lit = sun_top * PI * v_sun_t * ATTENUATION * v_sun_vis * beam_share;
+		} else if (far_light) {
+			// the light's shadow maps cover only the camera's surroundings
+			lit = vec3(far_sun_energy * PI * v_sun_vis);
+		}
 		DIFFUSE_LIGHT += lit * fl * fv * ndl / PI;
 		// dielectric f0 from the material's specular (fragment);
 		// SPECULAR_AMOUNT here is the light's own multiplier
