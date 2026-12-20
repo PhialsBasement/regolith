@@ -186,6 +186,7 @@ void RegolithTalus::set_shadow_invalidation(int p_v) {
 void RegolithTalus::set_instances(const Array &p_transforms) {
 	auto list = std::make_shared<std::vector<Transform3D>>();
 	instances_.reset();
+	list->reserve(size_t(std::min<int64_t>(p_transforms.size(), TalusRenderer::MAX_INSTANCES)));
 	for (int64_t i = 0; i < p_transforms.size(); ++i) {
 		if (p_transforms[i].get_type() != Variant::TRANSFORM3D) {
 			UtilityFunctions::push_error("RegolithTalus.set_instances: item ", i, " is not a Transform3D");
