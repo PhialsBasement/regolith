@@ -14,7 +14,7 @@
 
 #include <godot_cpp/classes/base_material3d.hpp>
 #include <godot_cpp/classes/image.hpp>
-#include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/classes/shader.hpp>
 #include <godot_cpp/classes/shader_include.hpp>
@@ -284,13 +284,18 @@ std::vector<std::string> render_modes(const std::vector<Item> &p_items) {
 	return out;
 }
 
-// A uniform's value now: the material's, else its default as written, else zero.
+// A uniform's value: a global's as the project declares it, a material's
+// as the material holds it; nil where neither says (its default as written
+// stands). Read from the resources: the rendering server's getters stall
+// its thread and are for the editor only.
 Variant uniform_value(const Ref<Material> &p_material, const Item &p_uniform) {
-	RenderingServer *rs = RenderingServer::get_singleton();
+	const String name(p_uniform.name.c_str());
 	if (p_uniform.global) {
-		return rs->global_shader_parameter_get(String(p_uniform.name.c_str()));
+		const Variant declared = ProjectSettings::get_singleton()->get_setting("shader_globals/" + name);
+		return declared.get_type() == Variant::DICTIONARY ? Dictionary(declared).get("value", Variant()) : Variant();
 	}
-	return rs->material_get_param(p_material->get_rid(), String(p_uniform.name.c_str()));
+	ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(p_material.ptr());
+	return sm ? sm->get_shader_parameter(name) : Variant();
 }
 
 // ---- GLSL literals ----
