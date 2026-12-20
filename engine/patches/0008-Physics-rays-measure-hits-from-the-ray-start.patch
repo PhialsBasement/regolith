@@ -1,0 +1,57 @@
+From: Regolith <regolith@localhost>
+Subject: [PATCH] Physics rays measure hits from the ray's start
+
+GodotPhysics 3D and 2D intersect_ray picked the nearest hit by its
+projection along the ray from the world origin, against a fixed bound
+of 1e10. In a double build far from the origin (a planet 2 AU from it)
+every projection is past that bound, so every ray reported nothing.
+The distance is now taken from the ray's start, from infinity down.
+---
+diff --git a/modules/godot_physics_2d/godot_space_2d.cpp b/modules/godot_physics_2d/godot_space_2d.cpp
+index 1d7ce01cb0..8655e76baf 100644
+--- a/modules/godot_physics_2d/godot_space_2d.cpp
++++ b/modules/godot_physics_2d/godot_space_2d.cpp
+@@ -132,7 +132,8 @@ bool GodotPhysicsDirectSpaceState2D::intersect_ray(const RayParameters &p_parame
+ 	Vector2 res_point, res_normal;
+ 	int res_shape = -1;
+ 	const GodotCollisionObject2D *res_obj = nullptr;
+-	real_t min_d = 1e10;
++	// the nearest hit's distance along the ray from its start
++	real_t min_d = Math::INF;
+ 
+ 	for (int i = 0; i < amount; i++) {
+ 		if (!_can_collide_with(space->intersection_query_results[i], p_parameters.collision_mask, p_parameters.collide_with_bodies, p_parameters.collide_with_areas)) {
+@@ -175,7 +176,8 @@ bool GodotPhysicsDirectSpaceState2D::intersect_ray(const RayParameters &p_parame
+ 			Transform2D xform = col_obj->get_transform() * col_obj->get_shape_transform(shape_idx);
+ 			shape_point = xform.xform(shape_point);
+ 
+-			real_t ld = normal.dot(shape_point);
++			// measured from the ray's start: from the origin it outgrows any bound far out (2 AU in a double build)
++			real_t ld = normal.dot(shape_point - begin);
+ 
+ 			if (ld < min_d) {
+ 				min_d = ld;
+diff --git a/modules/godot_physics_3d/godot_space_3d.cpp b/modules/godot_physics_3d/godot_space_3d.cpp
+index 04c27626ce..28e6d6641a 100644
+--- a/modules/godot_physics_3d/godot_space_3d.cpp
++++ b/modules/godot_physics_3d/godot_space_3d.cpp
+@@ -125,7 +125,8 @@ bool GodotPhysicsDirectSpaceState3D::intersect_ray(const RayParameters &p_parame
+ 	int res_face_index = -1;
+ 	int res_shape = -1;
+ 	const GodotCollisionObject3D *res_obj = nullptr;
+-	real_t min_d = 1e10;
++	// the nearest hit's distance along the ray from its start
++	real_t min_d = Math::INF;
+ 
+ 	for (int i = 0; i < amount; i++) {
+ 		if (!_can_collide_with(space->intersection_query_results[i], p_parameters.collision_mask, p_parameters.collide_with_bodies, p_parameters.collide_with_areas)) {
+@@ -173,7 +174,8 @@ bool GodotPhysicsDirectSpaceState3D::intersect_ray(const RayParameters &p_parame
+ 			Transform3D xform = col_obj->get_transform() * col_obj->get_shape_transform(shape_idx);
+ 			shape_point = xform.xform(shape_point);
+ 
+-			real_t ld = normal.dot(shape_point);
++			// measured from the ray's start: from the origin it outgrows any bound far out (2 AU in a double build)
++			real_t ld = normal.dot(shape_point - begin);
+ 
+ 			if (ld < min_d) {
+ 				min_d = ld;
