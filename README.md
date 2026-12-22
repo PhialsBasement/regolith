@@ -243,6 +243,48 @@ the terrain and the edits to where it first meets rock.
 Below a body's surface `RegolithSystem.get_gravity(position)` falls
 off toward its centre, as it does inside a real body.
 
+`RegolithBody.get_ground_radii(latlon_deg)` gives the final ground at
+any lat/lon pairs, streamed in or not: where to stand a tree or a base
+nobody has walked to yet. New ground is made on the calling thread, so
+ask from a worker.
+
+## Forests: Talus
+
+`RegolithTalus` draws one very detailed mesh at up to 123,361 places
+with no LOD models. The mesh is stored as a hierarchy of small triangle
+clusters (`.rgt`), and each frame the GPU picks the coarsest ones whose
+error stays under a pixel (`error_pixels`), so a tree keeps its leaves
+up close and costs little far away. Foliage can turn to voxels at a
+distance. Talus casts its own sun shadows and counts in SDFGI.
+
+Bake once, from the game's own `MeshInstance3D`s:
+
+```gdscript
+# the meshes, the node they are placed relative to, the file, and the
+# materials that may turn to voxels far away (foliage); "" on success
+var error := RegolithTalus.bake([trunk, leaves], tree, "res://oak.rgt", [leaf_material])
+```
+
+then draw it, running game only (the editor shows nothing):
+
+```gdscript
+var talus := RegolithTalus.new()
+add_child(talus)
+talus.mesh_path = "res://oak.rgt"
+talus.sun_path = talus.get_path_to($Sun)     # the DirectionalLight3D it is shadowed from
+talus.set_instances(transforms)              # Transform3Ds relative to the node
+```
+
+It is shaded by your materials: saved `ShaderMaterial`s, whose
+`vertex()` may move it (wind). Set `cull_margin` to how far that moves
+a vertex, and `wind_distance` to stop it running far away. A
+`StandardMaterial3D` can't be read and draws in a plain colour; convert
+it to a `ShaderMaterial` first. `talus_bake IN.glb OUT.rgt` bakes from
+glTF outside Godot.
+
+Talus needs Godot with Regolith's patches (0005 to 0007) and a GPU with
+64-bit image atomics; without them it says so once and draws nothing.
+
 ## Example
 
 Open `addons/regolith/example/regolith_example.tscn` and run it:
@@ -399,5 +441,6 @@ available, with the licence and copyright notices kept. The
 `LICENSE` file is the binding text; this summary is not.
 
 Third-party parts keep their own licences: godot-cpp (MIT),
-FastNoiseLite (MIT), and the data credited above (NASA, USGS and
+FastNoiseLite (MIT), meshoptimizer (MIT), cgltf (MIT), zstd (BSD),
+and the data credited above (NASA, USGS and
 ESA planetary data, the Yale Bright Star Catalogue).
