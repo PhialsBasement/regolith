@@ -739,34 +739,9 @@ void RegolithBody::create_render_resources() {
 	const regolith::TileLayout lay = source_.layout();
 	material_ = rs->material_create();
 	rs->material_set_shader(material_, shader_->get_rid());
-	Ref<Image> blank = Image::create_empty(lay.side(), lay.side(), false, Image::FORMAT_RF);
-	TypedArray<Image> layers;
-	for (int i = 0; i < page_capacity_; ++i) {
-		layers.push_back(blank);
+	if (clip_quads_ == 0) {
+		create_page_atlases();
 	}
-	atlas_ = rs->texture_2d_layered_create(layers, RenderingServer::TEXTURE_LAYERED_2D_ARRAY);
-	rs->material_set_param(material_, "heights", atlas_);
-	const int gs = regolith::Synth::geology_side(lay);
-	Ref<Image> blank_geo = Image::create_empty(gs, gs, false, Image::FORMAT_RGBA8);
-	TypedArray<Image> geo_layers;
-	for (int i = 0; i < page_capacity_; ++i) {
-		geo_layers.push_back(blank_geo);
-	}
-	geology_atlas_ = rs->texture_2d_layered_create(geo_layers, RenderingServer::TEXTURE_LAYERED_2D_ARRAY);
-	rs->material_set_param(material_, "geology", geology_atlas_);
-	const int hs = regolith::horizon_side(lay);
-	Ref<Image> blank_hor = Image::create_empty(hs, hs, false, Image::FORMAT_RGBA8);
-	TypedArray<Image> hor_layers;
-	for (int i = 0; i < page_capacity_; ++i) {
-		hor_layers.push_back(blank_hor);
-	}
-	for (int k = 0; k < 2; ++k) {
-		horizon_atlas_[k] = rs->texture_2d_layered_create(hor_layers, RenderingServer::TEXTURE_LAYERED_2D_ARRAY);
-	}
-	rs->material_set_param(material_, "horizon_a", horizon_atlas_[0]);
-	rs->material_set_param(material_, "horizon_b", horizon_atlas_[1]);
-	rs->material_set_param(material_, "horizon_side", hs);
-	rs->material_set_param(material_, "geology_side", gs);
 	rs->material_set_param(material_, "face_edge_m", std::numbers::pi / 2.0 * source_.r_ref());
 	const Array keys = material_params_.keys();
 	for (int i = 0; i < keys.size(); ++i) {
@@ -779,22 +754,9 @@ void RegolithBody::create_render_resources() {
 			volume_->set_param(keys[i], material_params_[keys[i]]);
 		}
 	}
-	rs->material_set_param(material_, "intervals", lay.intervals);
-	rs->material_set_param(material_, "border", lay.border);
 	rs->material_set_param(material_, "debug_mode", debug_mode_);
 	if (clip_quads_ > 0) {
-		const int w = PAGE_WINDOW * regolith::FACE_COUNT, h = PAGE_WINDOW * (max_level_ + 1);
-		page_bytes_.resize(int64_t(w) * h * 4 * int64_t(sizeof(float)));
-		float *p = reinterpret_cast<float *>(page_bytes_.ptrw());
-		for (int64_t i = 0; i < int64_t(w) * h; ++i) {
-			p[i * 4] = -1.0f;
-			p[i * 4 + 1] = p[i * 4 + 2] = p[i * 4 + 3] = 0.0f;
-		}
-		page_table_ = rs->texture_2d_create(Image::create_from_data(w, h, false, Image::FORMAT_RGBAF, page_bytes_));
 		page_origin_.assign(size_t(regolith::FACE_COUNT) * (max_level_ + 1) * 2, INT64_MIN);
-		page_dirty_ = true;
-		rs->material_set_param(material_, "page_table", page_table_);
-		rs->material_set_param(material_, "page_window", PAGE_WINDOW);
 		rs->material_set_param(material_, "clip_quads", clip_quads_);
 		mesh_ring_ = make_ring_mesh(clip_quads_, false);
 		mesh_ring_full_ = make_ring_mesh(clip_quads_, true);
@@ -836,6 +798,43 @@ void RegolithBody::create_render_resources() {
 	for (int i = page_capacity_ - 1; i >= 0; --i) {
 		free_layers_.push_back(i);
 	}
+}
+
+// The legacy terrain draws from every resident page: one texture layer each.
+// The clipmap draws from its rings' own textures, so it has none of these.
+void RegolithBody::create_page_atlases() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	const regolith::TileLayout lay = source_.layout();
+	Ref<Image> blank = Image::create_empty(lay.side(), lay.side(), false, Image::FORMAT_RF);
+	TypedArray<Image> layers;
+	for (int i = 0; i < page_capacity_; ++i) {
+		layers.push_back(blank);
+	}
+	atlas_ = rs->texture_2d_layered_create(layers, RenderingServer::TEXTURE_LAYERED_2D_ARRAY);
+	rs->material_set_param(material_, "heights", atlas_);
+	const int gs = regolith::Synth::geology_side(lay);
+	Ref<Image> blank_geo = Image::create_empty(gs, gs, false, Image::FORMAT_RGBA8);
+	TypedArray<Image> geo_layers;
+	for (int i = 0; i < page_capacity_; ++i) {
+		geo_layers.push_back(blank_geo);
+	}
+	geology_atlas_ = rs->texture_2d_layered_create(geo_layers, RenderingServer::TEXTURE_LAYERED_2D_ARRAY);
+	rs->material_set_param(material_, "geology", geology_atlas_);
+	const int hs = regolith::horizon_side(lay);
+	Ref<Image> blank_hor = Image::create_empty(hs, hs, false, Image::FORMAT_RGBA8);
+	TypedArray<Image> hor_layers;
+	for (int i = 0; i < page_capacity_; ++i) {
+		hor_layers.push_back(blank_hor);
+	}
+	for (int k = 0; k < 2; ++k) {
+		horizon_atlas_[k] = rs->texture_2d_layered_create(hor_layers, RenderingServer::TEXTURE_LAYERED_2D_ARRAY);
+	}
+	rs->material_set_param(material_, "horizon_a", horizon_atlas_[0]);
+	rs->material_set_param(material_, "horizon_b", horizon_atlas_[1]);
+	rs->material_set_param(material_, "horizon_side", hs);
+	rs->material_set_param(material_, "geology_side", gs);
+	rs->material_set_param(material_, "intervals", lay.intervals);
+	rs->material_set_param(material_, "border", lay.border);
 }
 
 RID RegolithBody::make_grid_mesh(int p_quads) {
@@ -983,13 +982,10 @@ void RegolithBody::touch_page(uint64_t p_bits) {
 	}
 }
 
-// Per face and level, the W x W tiles nearest the camera's
-// projection on that face, written at (tx mod W, ty mod W) as
-// (layer or -1, tx, ty). Rebuilt when a window or page changes.
-void RegolithBody::update_page_table(const DVec3 &p_cam_dir) {
-	const int w_tiles = PAGE_WINDOW;
+// Per face and level, the first of the PAGE_WINDOW x PAGE_WINDOW tiles nearest
+// the camera's projection on that face: a ring is drawn from tiles in it.
+void RegolithBody::update_page_window(const DVec3 &p_cam_dir) {
 	const int levels = max_level_ + 1;
-	bool moved = false;
 	for (int face = 0; face < regolith::FACE_COUNT; ++face) {
 		const regolith::FaceAxes &a = regolith::face_axes(face);
 		const double w = std::max(regolith::dot(regolith::cast<double>(a.f), p_cam_dir), 1e-3);
@@ -997,48 +993,14 @@ void RegolithBody::update_page_table(const DVec3 &p_cam_dir) {
 		const double t = regolith::unwarp(regolith::dot(regolith::cast<double>(a.v), p_cam_dir) / w);
 		for (int level = 0; level < levels; ++level) {
 			const int64_t n = int64_t(1) << level;
-			const int64_t span = std::max<int64_t>(n - w_tiles, 0);
-			const int64_t ox = std::clamp(int64_t(std::floor((s + 1.0) * 0.5 * double(n))) - w_tiles / 2, int64_t(0), span);
-			const int64_t oy = std::clamp(int64_t(std::floor((t + 1.0) * 0.5 * double(n))) - w_tiles / 2, int64_t(0), span);
+			const int64_t span = std::max<int64_t>(n - PAGE_WINDOW, 0);
 			const size_t k = (size_t(face) * levels + size_t(level)) * 2;
-			if (page_origin_[k] != ox || page_origin_[k + 1] != oy) {
-				page_origin_[k] = ox;
-				page_origin_[k + 1] = oy;
-				moved = true;
-			}
+			page_origin_[k] =
+					std::clamp(int64_t(std::floor((s + 1.0) * 0.5 * double(n))) - PAGE_WINDOW / 2, int64_t(0), span);
+			page_origin_[k + 1] =
+					std::clamp(int64_t(std::floor((t + 1.0) * 0.5 * double(n))) - PAGE_WINDOW / 2, int64_t(0), span);
 		}
 	}
-	if (!moved && !page_dirty_) {
-		return;
-	}
-	const int width = w_tiles * regolith::FACE_COUNT;
-	float *p = reinterpret_cast<float *>(page_bytes_.ptrw());
-	for (int64_t i = 0; i < int64_t(width) * w_tiles * levels; ++i) {
-		p[i * 4] = -1.0f;
-	}
-	for (int face = 0; face < regolith::FACE_COUNT; ++face) {
-		for (int level = 0; level < levels; ++level) {
-			const int64_t n = int64_t(1) << level;
-			const size_t k = (size_t(face) * levels + size_t(level)) * 2;
-			for (int64_t tx = page_origin_[k]; tx < std::min(n, page_origin_[k] + w_tiles); ++tx) {
-				for (int64_t ty = page_origin_[k + 1]; ty < std::min(n, page_origin_[k + 1] + w_tiles); ++ty) {
-					auto it = pages_.find(TileKey::make(face, level, uint32_t(tx), uint32_t(ty)).bits);
-					if (it == pages_.end()) {
-						continue;
-					}
-					const int64_t x = face * w_tiles + tx % w_tiles, y = level * w_tiles + ty % w_tiles;
-					float *texel = p + (y * width + x) * 4;
-					texel[0] = float(it->second.layer);
-					texel[1] = float(tx);
-					texel[2] = float(ty);
-					texel[3] = 1.0f;
-				}
-			}
-		}
-	}
-	RenderingServer::get_singleton()->texture_2d_update(page_table_,
-			Image::create_from_data(width, w_tiles * levels, false, Image::FORMAT_RGBAF, page_bytes_), 0);
-	page_dirty_ = false;
 }
 
 void RegolithBody::set_debug_mode(int p_v) {
@@ -1083,31 +1045,8 @@ bool RegolithBody::upload(TileKey p_key, bool p_make_horizon) {
 		lru_.pop_front();
 		pages_.erase(victim);
 	}
-	PackedByteArray bytes;
-	bytes.resize(int64_t(tile->rho.size() * sizeof(float)));
-	std::memcpy(bytes.ptrw(), tile->rho.data(), tile->rho.size() * sizeof(float));
-	const int side = source_.layout().side();
-	Ref<Image> img = Image::create_from_data(side, side, false, Image::FORMAT_RF, bytes);
-	RenderingServer::get_singleton()->texture_2d_update(atlas_, img, layer);
-	if (!tile->geology.empty()) {
-		const int gs = regolith::Synth::geology_side(source_.layout());
-		PackedByteArray geo;
-		geo.resize(int64_t(tile->geology.size()));
-		std::memcpy(geo.ptrw(), tile->geology.data(), tile->geology.size());
-		RenderingServer::get_singleton()->texture_2d_update(geology_atlas_,
-				Image::create_from_data(gs, gs, false, Image::FORMAT_RGBA8, geo), layer);
-	}
-	// Made on the workers; only the pinned set is made here.
-	{
-		const int hs = regolith::horizon_side(source_.layout());
-		const size_t bytes_per = size_t(hs) * hs * 4;
-		for (int k = 0; k < 2; ++k) {
-			PackedByteArray hor;
-			hor.resize(int64_t(bytes_per));
-			std::memcpy(hor.ptrw(), page->data() + k * bytes_per, bytes_per);
-			RenderingServer::get_singleton()->texture_2d_update(horizon_atlas_[k],
-					Image::create_from_data(hs, hs, false, Image::FORMAT_RGBA8, hor), layer);
-		}
+	if (atlas_.is_valid()) {
+		fill_page_layer(*tile, *page, layer);
 	}
 	Page pg;
 	pg.layer = layer;
@@ -1117,10 +1056,38 @@ bool RegolithBody::upload(TileKey p_key, bool p_make_horizon) {
 		pg.lru = lru_.insert(lru_.end(), p_key.bits);
 	}
 	pages_[p_key.bits] = pg;
-	page_dirty_ = true;
 	page_bounds_[p_key.bits] = { tile->min, tile->max };
 	++stat_uploads_;
 	return true;
+}
+
+void RegolithBody::fill_page_layer(const regolith::HeightTile &p_tile, const std::vector<uint8_t> &p_horizon, int p_layer) {
+	PackedByteArray bytes;
+	bytes.resize(int64_t(p_tile.rho.size() * sizeof(float)));
+	std::memcpy(bytes.ptrw(), p_tile.rho.data(), p_tile.rho.size() * sizeof(float));
+	const int side = source_.layout().side();
+	Ref<Image> img = Image::create_from_data(side, side, false, Image::FORMAT_RF, bytes);
+	RenderingServer::get_singleton()->texture_2d_update(atlas_, img, p_layer);
+	if (!p_tile.geology.empty()) {
+		const int gs = regolith::Synth::geology_side(source_.layout());
+		PackedByteArray geo;
+		geo.resize(int64_t(p_tile.geology.size()));
+		std::memcpy(geo.ptrw(), p_tile.geology.data(), p_tile.geology.size());
+		RenderingServer::get_singleton()->texture_2d_update(geology_atlas_,
+				Image::create_from_data(gs, gs, false, Image::FORMAT_RGBA8, geo), p_layer);
+	}
+	// Made on the workers; only the pinned set is made here.
+	{
+		const int hs = regolith::horizon_side(source_.layout());
+		const size_t bytes_per = size_t(hs) * hs * 4;
+		for (int k = 0; k < 2; ++k) {
+			PackedByteArray hor;
+			hor.resize(int64_t(bytes_per));
+			std::memcpy(hor.ptrw(), p_horizon.data() + k * bytes_per, bytes_per);
+			RenderingServer::get_singleton()->texture_2d_update(horizon_atlas_[k],
+					Image::create_from_data(hs, hs, false, Image::FORMAT_RGBA8, hor), p_layer);
+		}
+	}
 }
 
 void RegolithBody::upload_finished(int p_budget) {
@@ -1143,7 +1110,7 @@ void RegolithBody::upload_finished(int p_budget) {
 
 void RegolithBody::_process(double p_delta) {
 	RegolithSystem *sys = system();
-	if (!opened_ || !atlas_.is_valid() || !sys || !sys->has_body(this)) {
+	if (!opened_ || !material_.is_valid() || !sys || !sys->has_body(this)) {
 		return;
 	}
 	Viewport *vp = get_viewport();
@@ -1578,7 +1545,7 @@ void RegolithBody::draw_clipmap() {
 	const DVec3 cam_dir = regolith::normalize(cam_body);
 	const regolith::FaceCoord fc = regolith::dir_to_face(cam_dir);
 	const int face0 = fc.face;
-	update_page_table(cam_dir);
+	update_page_window(cam_dir);
 
 	// the eye's horizon plus a 30 km peak's: rings past it are hidden
 	const double alt = std::max(1.0, regolith::length(cam_body) - occluder_radius_);
@@ -2335,7 +2302,7 @@ void RegolithBody::free_render_resources() {
 			rs->free_rid(r.instance);
 		}
 		rings_.clear();
-		for (RID *r : { &mesh_coarse_, &mesh_fine_, &mesh_ring_, &mesh_ring_full_, &page_table_, &ring_heights_,
+		for (RID *r : { &mesh_coarse_, &mesh_fine_, &mesh_ring_, &mesh_ring_full_, &ring_heights_,
 					 &ring_horizon_[0], &ring_horizon_[1], &ring_geology_, &atlas_, &geology_atlas_,
 					 &horizon_atlas_[0], &horizon_atlas_[1], &material_ }) {
 			if (r->is_valid()) {

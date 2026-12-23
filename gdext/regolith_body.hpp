@@ -257,6 +257,8 @@ private:
 	static bool has_live_shape(Node3D *p_node);
 	static std::shared_ptr<const regolith::DarkField> load_dark_field(const String &p_path);
 	void create_render_resources();
+	void create_page_atlases();
+	void fill_page_layer(const regolith::HeightTile &p_tile, const std::vector<uint8_t> &p_horizon, int p_layer);
 	RID make_grid_mesh(int p_quads);
 	void upload_finished(int p_budget);
 	// p_make_horizon only for the first-frame pinned set: in play
@@ -283,7 +285,7 @@ private:
 	bool ring_rho(int p_face, int p_level, int64_t p_gi, int64_t p_gj, float &r_rho);
 	RID make_ring_mesh(int p_quads, bool p_full);
 	void touch_page(uint64_t p_bits);
-	void update_page_table(const regolith::DVec3 &p_cam_dir);
+	void update_page_window(const regolith::DVec3 &p_cam_dir);
 	void push_texture_domains(RID p_inst, regolith::TileKey p_key, double p_rho_c);
 	void update_collision();
 	bool build_patch(uint64_t p_id, regolith::TileKey p_tile, int p_bx, int p_by);
@@ -366,12 +368,7 @@ private:
 	// last tile looked up while filling (texels mostly share one)
 	uint64_t memo_key_ = UINT64_MAX;
 	regolith::HeightTilePtr memo_tile_;
-	// (face, level, tile) -> atlas layer, a W x W toroidal window
-	// per face and level around the camera; see update_page_table
-	RID page_table_;
-	PackedByteArray page_bytes_;
-	std::vector<int64_t> page_origin_; // window origin per face/level
-	bool page_dirty_ = true;
+	std::vector<int64_t> page_origin_; // per face and level: see update_page_window
 	std::vector<int> free_layers_;
 	std::vector<regolith::TileKey> to_upload_;
 	uint64_t frame_ = 0;

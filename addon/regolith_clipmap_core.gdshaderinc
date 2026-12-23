@@ -21,10 +21,6 @@ instance uniform vec4 u_hole; // finer ring's footprint, grid steps
 // 0 to 1 as a newly shown ring blends from the coarser one's shape
 instance uniform float u_fade = 1.0;
 
-uniform sampler2DArray heights : filter_nearest, repeat_disable;
-// (layer or -1, tx, ty) per face, level and tile mod page_window
-uniform sampler2D page_table : filter_nearest, repeat_disable;
-uniform int page_window = 8;
 uniform int clip_quads = 256;
 // Per ring r (layer r): heights at its grid points, horizon and
 // geology at a quarter of that, toroidal (absolute step mod size)
@@ -37,14 +33,6 @@ uniform sampler2DArray ring_horizon_b : filter_linear, repeat_enable;
 uniform sampler2DArray ring_geology : filter_linear, repeat_enable;
 uniform int ring_size = 260;
 uniform int ring_qsize = 68;
-uniform sampler2DArray geology : filter_linear, repeat_disable;
-// Terrain shadows: horizon angles in 8 grid directions
-uniform sampler2DArray horizon_a : filter_linear, repeat_disable;
-uniform sampler2DArray horizon_b : filter_linear, repeat_disable;
-uniform int horizon_side = 55;
-uniform int intervals = 208;
-uniform int border = 2;
-uniform int geology_side = 55;
 uniform float face_edge_m = 5324000.0;
 // 1 rings, 2 morph, 3 normals, 4 terrain shadow, 5 dug ground's mask
 uniform int debug_mode = 0;
@@ -78,21 +66,6 @@ const ivec3 FA_V[6] = { ivec3(0, 0, 1), ivec3(0, 0, 1), ivec3(0, 0, 1), ivec3(0,
 
 int idot(ivec3 a, ivec3 b) {
 	return a.x * b.x + a.y * b.y + a.z * b.z;
-}
-
-float texel(int layer, ivec2 ij) {
-	return texelFetch(heights, ivec3(ij + ivec2(border), layer), 0).r;
-}
-
-float bilinear(int layer, vec2 ij) {
-	vec2 f = floor(ij);
-	vec2 t = ij - f;
-	ivec2 i0 = ivec2(f);
-	float a = texel(layer, i0);
-	float b = texel(layer, i0 + ivec2(1, 0));
-	float c = texel(layer, i0 + ivec2(0, 1));
-	float d = texel(layer, i0 + ivec2(1, 1));
-	return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 
 // One unfolded axis x (cube units, int + small float) walked over
@@ -158,46 +131,6 @@ int canon_face(ivec3 pi, vec3 pf, int m, int fallback) {
 		}
 	}
 	return fallback;
-}
-
-int page_of(int level, int face, ivec2 t) {
-	vec4 e = texelFetch(page_table, ivec2(face * page_window + t.x % page_window, level * page_window + t.y % page_window), 0);
-	return (e.r >= 0.0 && int(e.g) == t.x && int(e.b) == t.y) ? int(e.r) : -1;
-}
-
-// The finest resident page at or above level holding face point
-// g (int gi + float gf): its layer, the point in it, levels up.
-int find_page(int level, int face, ivec2 gi, vec2 gf, out vec2 ij, out int up) {
-	ij = vec2(0.0);
-	up = level;
-	int found = 0;
-	bool done = false;
-	for (int d = 0; d <= level; d++) {
-		if (!done) {
-			int l = level - d;
-			int n = 1 << l;
-			ivec2 t = clamp(gi / intervals, ivec2(0), ivec2(n - 1));
-			int layer = page_of(l, face, t);
-			if (layer >= 0) {
-				ij = vec2(gi - t * intervals) + gf;
-				up = d;
-				found = layer;
-				done = true;
-			} else {
-				ivec2 h = gi / 2;
-				gf = (vec2(gi - h * 2) + gf) * 0.5;
-				gi = h;
-			}
-		}
-	}
-	return found;
-}
-
-float height(int level, int face, ivec2 gi, vec2 gf) {
-	vec2 ij;
-	int up;
-	int layer = find_page(level, face, gi, gf, ij, up);
-	return bilinear(layer, clamp(ij, vec2(-float(border)), vec2(float(intervals + border - 1))));
 }
 
 int floor_div(int a, int d) {
