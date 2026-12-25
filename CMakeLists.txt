@@ -176,6 +176,10 @@ if(REGOLITH_BUILD_GDEXTENSION)
 		gdext/surface_domains.cpp
 	)
 	target_link_libraries(regolith PRIVATE godot::cpp regolith_core)
+	if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		target_link_options(regolith PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/exports.map")
+		set_target_properties(regolith PROPERTIES LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/exports.map")
+	endif()
 	target_compile_options(regolith PRIVATE ${REGOLITH_FP_FLAGS})
 	get_target_property(GODOTCPP_SUFFIX godot-cpp GODOTCPP_SUFFIX)
 	set_target_properties(regolith PROPERTIES

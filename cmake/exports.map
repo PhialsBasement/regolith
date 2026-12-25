@@ -1,0 +1,7 @@
+/* The one symbol Godot looks up. Everything else stays the library's own,
+   its static C++ runtime above all: shared, it mixes with the one the
+   graphics driver loads, and memory of one is freed by the other. */
+{
+	global: regolith_library_init;
+	local: *;
+};
