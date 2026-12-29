@@ -185,6 +185,25 @@ Mesh build_placed(const std::vector<Geometry> &p_parts, const std::vector<Placem
 // p_meshes in one, in order: their roots, parts and placements kept apart.
 Mesh combine(std::vector<Mesh> &&p_meshes);
 
+// One of the meshes joined into a JoinedMesh: where its instances start,
+// and the most one of them can ask of the walk's lists.
+struct MeshRange {
+	uint32_t first_root = 0, root_count = 0; // into Mesh::roots
+	float radius = 0.0f; // m, its frame: the farthest it reaches from its origin
+	uint32_t clusters = 0; // geometry clusters below it, its parts' at each placement
+	uint32_t items = 0; // nodes, groups and clusters below it, counted the same way
+	uint32_t placed = 0; // parts it places
+	std::vector<uint32_t> materials; // those it draws with, into Mesh::materials
+};
+
+// Meshes drawn by one renderer, an instance naming its own by its place in ranges.
+struct JoinedMesh {
+	Mesh mesh;
+	std::vector<MeshRange> ranges; // one per mesh joined; an empty mesh's has no roots
+};
+// p_meshes in one; a named material several of them share is kept once.
+JoinedMesh join(std::vector<Mesh> &&p_meshes);
+
 // .rgt files. load validates every count, offset and index; false, with
 // r_error set, on anything malformed.
 bool save(const Mesh &p_mesh, const std::string &p_path, std::string &r_error);

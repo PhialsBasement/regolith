@@ -13,6 +13,8 @@
 #include <godot_cpp/variant/color.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/node_path.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
 
 #include "camera_effect.hpp"
@@ -94,7 +96,7 @@ private:
 	std::shared_ptr<TalusRenderer> renderer_;
 };
 
-// The node: a Talus mesh (.rgt) drawn at each of its instances in its own
+// The node: Talus meshes (.rgt) drawn at each of its instances in their own
 // materials (the Godot materials it names: their vertex() moves its
 // vertices in the raster, their masks cut it, their shaders shade it in
 // Godot's opaque pass), shadowed from a DirectionalLight3D through its
@@ -108,10 +110,13 @@ public:
 	void _exit_tree() override;
 
 	void set_mesh_path(const String &p_path);
-	String get_mesh_path() const { return mesh_path_; }
-	// transforms relative to this node
-	void set_instances(const Array &p_transforms);
-	int get_instance_count() const { return instances_ ? int(instances_->size()) : 0; }
+	String get_mesh_path() const { return mesh_paths_.is_empty() ? String() : mesh_paths_[0]; }
+	// several meshes, drawn together with one set of lists and one shadow map
+	void set_mesh_paths(const PackedStringArray &p_paths);
+	PackedStringArray get_mesh_paths() const { return mesh_paths_; }
+	// transforms relative to this node; p_kinds: which of mesh_paths each is (none given: all the first)
+	void set_instances(const Array &p_transforms, const PackedInt32Array &p_kinds);
+	int get_instance_count() const { return instances_ ? int(instances_->transforms.size()) : 0; }
 	void set_sun_path(const NodePath &p_v) { sun_path_ = p_v; }
 	NodePath get_sun_path() const { return sun_path_; }
 	// how far (m, the mesh's frame) its materials' vertex() may move a
@@ -152,13 +157,13 @@ private:
 	void load_materials();
 	void build_passes();
 
-	String mesh_path_;
-	std::shared_ptr<const regolith::talus::Mesh> mesh_;
+	PackedStringArray mesh_paths_;
+	std::shared_ptr<const regolith::talus::JoinedMesh> mesh_;
 	std::shared_ptr<const talus_materials::RasterMaterials> materials_;
 	std::vector<Ref<ShaderMaterial>> pass_materials_; // one per material of the mesh
 	TalusMaterialPasses passes_;
 	// shared with the renderer: a new list on each change, none per frame
-	std::shared_ptr<const std::vector<Transform3D>> instances_;
+	std::shared_ptr<const TalusInstances> instances_;
 	NodePath sun_path_;
 	double cull_margin_ = 0.0;
 	double wind_distance_ = 0.0;

@@ -245,7 +245,7 @@ bool culled(uint p_instance, vec3 p_c, float p_r) {
 // the whole instance culled, tested once before its roots
 bool instance_culled(uint p_instance) {
 	vec3 origin = to_view(p_instance, vec3(0.0));
-	return culled(p_instance, origin, culled_radius(p_instance, vec4(0.0, 0.0, 0.0, params.raster.y)));
+	return culled(p_instance, origin, culled_radius(p_instance, vec4(0.0, 0.0, 0.0, instance_radius(p_instance))));
 }
 
 // Culled or hidden; in the camera's main pass, what last frame's depth
@@ -463,7 +463,8 @@ void seed(uint p_instance) {
 	if (p_instance >= params.counts.x || instance_culled(p_instance)) {
 		return;
 	}
-	for (uint r = 0u; r < params.walk.y; r++) {
+	uvec4 mesh = instance_mesh(p_instance);
+	for (uint r = mesh.x; r < mesh.x + mesh.y; r++) {
 		visit_node(p_instance, roots[r]);
 	}
 }

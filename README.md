@@ -282,6 +282,14 @@ a vertex, and `wind_distance` to stop it running far away. A
 it to a `ShaderMaterial` first. `talus_bake IN.glb OUT.rgt` bakes from
 glTF outside Godot.
 
+One node can draw many meshes, and should: they share its lists and its
+shadow map, so another kind of rock costs little more than its own mesh.
+
+```gdscript
+talus.mesh_paths = ["res://rock_a.rgt", "res://rock_b.rgt", "res://oak.rgt"]
+talus.set_instances(transforms, kinds)       # kinds[i]: which of mesh_paths transforms[i] is
+```
+
 Several `RegolithTalus` nodes on one camera shadow each other and the
 rest of the scene; give them all the same `sun_path`. Each takes about
 a gigabyte of video memory, so keep them few.

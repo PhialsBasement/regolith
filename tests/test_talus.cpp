@@ -576,4 +576,45 @@ TEST_CASE(talus_build_rejects_an_index_past_the_vertices) {
 	CHECK(!error.empty());
 }
 
+TEST_CASE(talus_joined_meshes_keep_their_own_cuts) {
+	// the sphere, then the discs: each walked from its own range at the same
+	// thresholds as alone finds as much
+	const talus::JoinedMesh joined = talus::join({ built_sphere(), built_discs() });
+	CHECK(joined.ranges.size() == 2);
+	const Mesh *alone[] = { &built_sphere(), &built_discs() };
+	for (size_t k = 0; k < 2; ++k) {
+		const talus::MeshRange &range = joined.ranges[k];
+		CHECK(range.root_count == alone[k]->roots.size());
+		for (double share : CUT_SHARES) {
+			const float threshold = float(share * largest_error(*alone[k]));
+			std::set<uint64_t> own, in_joined;
+			for (uint32_t r = 0; r < range.root_count; ++r) {
+				walk(*alone[k], alone[k]->roots[r], threshold, own);
+				walk(joined.mesh, joined.mesh.roots[range.first_root + r], threshold, in_joined);
+			}
+			CHECK(!own.empty() && own.size() == in_joined.size());
+			CHECK(in_joined.size() <= range.clusters); // the lists' size holds any cut
+		}
+	}
+	CHECK(joined.ranges[0].placed == 0 && joined.ranges[1].placed == built_discs().placements.size());
+}
+
+TEST_CASE(talus_joined_meshes_share_a_material_of_one_name) {
+	Mesh stone = built_sphere(), same_stone = built_sphere(), moss = built_sphere();
+	stone.material_names = same_stone.material_names = { "res://stone.tres" };
+	moss.material_names = { "res://moss.tres" };
+	const talus::JoinedMesh joined = talus::join({ stone, same_stone, moss });
+	CHECK(joined.mesh.materials.size() == 2);
+	CHECK(joined.ranges[0].materials == joined.ranges[1].materials);
+	CHECK(joined.ranges[2].materials == std::vector<uint32_t>{ 1 });
+	CHECK(joined.mesh.clusters.back().material == 1); // moss is last
+}
+
+TEST_CASE(talus_joining_an_empty_mesh_keeps_the_others_places) {
+	const talus::JoinedMesh joined = talus::join({ Mesh(), built_sphere() });
+	CHECK(joined.ranges.size() == 2);
+	CHECK(joined.ranges[0].root_count == 0 && joined.ranges[1].root_count == 1);
+	CHECK(joined.ranges[1].first_root == 0);
+}
+
 } // namespace regolith::test

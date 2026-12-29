@@ -14,12 +14,16 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 struct Instance {
 	vec4 rows[3];
-	vec4 scale; // largest axis scale, clipmap level, root instance (uint bits), the root's largest axis scale
+	vec4 scale; // largest axis scale, clipmap level and mesh, root instance (uint bits), the root's largest axis scale
 };
 
 // the node's instances: the rows of a 3x4 relative to the node
 layout(set = 0, binding = 0, std430) restrict readonly buffer NodeInstances { vec4 node_instances[]; };
 layout(set = 0, binding = 1, std430) restrict writeonly buffer ViewInstances { Instance view_instances[]; };
+// which mesh each node instance is, and those (regolith_talus_common.glsli's Meshes)
+layout(set = 0, binding = 2, std430) restrict readonly buffer Kinds { uint kinds[]; };
+layout(set = 0, binding = 3, std430) restrict readonly buffer Meshes { uvec4 meshes[]; };
+const uint LEVEL_BITS = 8u;
 
 layout(push_constant, std430) uniform Push {
 	vec4 to_view[3]; // node to view: the rows of a 3x4
@@ -57,7 +61,8 @@ void main() {
 	float scale = max(max(axes.x, axes.y), axes.z) * p.view_scale;
 	uint level = i / p.count;
 	vec3 origin = vec3(out_instance.rows[0].w, out_instance.rows[1].w, out_instance.rows[2].w);
-	bool wind = level < p.wind_levels && length(origin) < p.wind_distance;
-	out_instance.scale = vec4(scale, uintBitsToFloat(level), uintBitsToFloat(i | (wind ? ROOT_WIND : 0u)), scale);
+	// a mesh whose materials move nothing stays at rest: its shadow is kept
+	bool wind = meshes[kinds[node]].w != 0u && level < p.wind_levels && length(origin) < p.wind_distance;
+	out_instance.scale = vec4(scale, uintBitsToFloat(level | (kinds[node] << LEVEL_BITS)), uintBitsToFloat(i | (wind ? ROOT_WIND : 0u)), scale);
 	view_instances[i] = out_instance;
 }

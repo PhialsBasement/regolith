@@ -27,13 +27,11 @@ layout(set = 0, binding = 0, std140) uniform Params {
 	mat4 to_previous_clip; // the camera's view to last frame's clip (jittered), for motion vectors
 	vec4 pyramid; // depth pyramid mip 0 size, its texel per screen pixel
 	vec4 hardware; // the hardware list's capacity, the longest screen edge (px) compute draws
-	uvec4 walk; // the walk queues' capacity, root count, placed instances' capacity, pass kind (PASS_*)
+	uvec4 walk; // the walk queues' capacity, 0, placed instances' capacity, pass kind (PASS_*)
 	uvec4 shadow; // x: the sun's shadow mask is drawn (1) or not; y: this frame's number (noise that TAA averages)
 	ivec4 voxel_from; // a voxel pass: the region's first voxel in the cascade's images
 	ivec4 voxel_size; // and its size in voxels
-	// x: how far (m, the mesh's frame) a material's vertex() may move a vertex;
-	// y: the mesh's bounding radius (m, its frame), for its shadow footprint
-	vec4 raster;
+	vec4 raster; // x: how far (m, the mesh's frame) a material's vertex() may move a vertex
 } params;
 
 const uint PASS_CAMERA = 0u;
@@ -60,14 +58,27 @@ const uint NO_PLACEMENT = 0xffffffffu;
 layout(set = 0, binding = 5, std430) restrict readonly buffer Clusters { Cluster clusters[]; };
 
 // model to view: the rows of a 3x4, then its largest axis scale, (in a
-// shadow pass) its clipmap level, and the node instance it is part of (its
+// shadow pass) its clipmap level with its mesh above LEVEL_BITS, and the node instance it is part of (its
 // root: the frame a material's vertex() works in) with that one's largest
 // axis scale. The node's instances first, then those the walk places (its parts).
 struct Instance {
 	vec4 rows[3];
-	vec4 scale; // largest axis scale, clipmap level, root instance (uint bits), the root's largest axis scale
+	vec4 scale; // largest axis scale, clipmap level and mesh, root instance (uint bits), the root's largest axis scale
 };
 layout(set = 0, binding = 6, std430) restrict buffer Instances { Instance instances[]; };
+
+// the meshes drawn, an instance naming its own: first root in roots, root
+// count, bounding radius (m, its frame; float bits), whether a material of it moves
+const uint LEVEL_BITS = 8u;
+layout(set = 0, binding = 41, std430) restrict readonly buffer Meshes { uvec4 meshes[]; };
+
+uvec4 instance_mesh(uint p_instance) {
+	return meshes[floatBitsToUint(instances[p_instance].scale.y) >> LEVEL_BITS];
+}
+
+float instance_radius(uint p_instance) {
+	return uintBitsToFloat(instance_mesh(p_instance).z);
+}
 
 // the clusters drawn this frame: (instance, cluster); how many instances
 // the walk has placed; how many entries any full list turned away; and
@@ -575,12 +586,12 @@ void write_voxel(ivec3 p_voxel, uint p_albedo, uint p_facing) {
 }
 
 uint instance_level(uint p_instance) {
-	return floatBitsToUint(instances[p_instance].scale.y);
+	return floatBitsToUint(instances[p_instance].scale.y) & ((1u << LEVEL_BITS) - 1u);
 }
 
 // the page flags an instance of a shadow pass draws into
 uint drawn_page_flags(uint p_instance) {
-	float radius = params.raster.y * instances[p_instance].scale.w * shadow_views[instance_level(p_instance)].info.y;
+	float radius = instance_radius(p_instance) * instances[p_instance].scale.w * shadow_views[instance_level(p_instance)].info.y;
 	return radius < DETAIL_FOOTPRINT_TEXELS ? PAGE_DETAIL : PAGE_DETAIL | PAGE_COARSE;
 }
 

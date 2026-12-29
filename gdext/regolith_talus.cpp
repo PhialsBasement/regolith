@@ -89,7 +89,9 @@ void RegolithTalusFinishEffect::_render_callback(int32_t p_type, RenderData *p_d
 void RegolithTalus::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_mesh_path", "path"), &RegolithTalus::set_mesh_path);
 	ClassDB::bind_method(D_METHOD("get_mesh_path"), &RegolithTalus::get_mesh_path);
-	ClassDB::bind_method(D_METHOD("set_instances", "transforms"), &RegolithTalus::set_instances);
+	ClassDB::bind_method(D_METHOD("set_mesh_paths", "paths"), &RegolithTalus::set_mesh_paths);
+	ClassDB::bind_method(D_METHOD("get_mesh_paths"), &RegolithTalus::get_mesh_paths);
+	ClassDB::bind_method(D_METHOD("set_instances", "transforms", "kinds"), &RegolithTalus::set_instances, DEFVAL(PackedInt32Array()));
 	ClassDB::bind_method(D_METHOD("get_instance_count"), &RegolithTalus::get_instance_count);
 	ClassDB::bind_method(D_METHOD("set_sun_path", "path"), &RegolithTalus::set_sun_path);
 	ClassDB::bind_method(D_METHOD("get_sun_path"), &RegolithTalus::get_sun_path);
@@ -108,7 +110,8 @@ void RegolithTalus::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_diagnostics"), &RegolithTalus::get_diagnostics);
 	ClassDB::bind_method(D_METHOD("get_mesh_stats"), &RegolithTalus::get_mesh_stats);
 	ClassDB::bind_static_method("RegolithTalus", D_METHOD("bake", "meshes", "origin", "path", "voxelized"), &RegolithTalus::bake);
-	ADD_PROPERTY(PropertyInfo(Variant::STRING, "mesh_path", PROPERTY_HINT_FILE, "*.rgt"), "set_mesh_path", "get_mesh_path");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "mesh_path", PROPERTY_HINT_FILE, "*.rgt", PROPERTY_USAGE_EDITOR), "set_mesh_path", "get_mesh_path");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_STRING_ARRAY, "mesh_paths"), "set_mesh_paths", "get_mesh_paths");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "sun_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "DirectionalLight3D"), "set_sun_path", "get_sun_path");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cull_margin", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater,suffix:m"), "set_cull_margin", "get_cull_margin");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_distance", PROPERTY_HINT_RANGE, "0,1000,0.1,or_greater,suffix:m"), "set_wind_distance", "get_wind_distance");
@@ -118,26 +121,42 @@ void RegolithTalus::_bind_methods() {
 }
 
 void RegolithTalus::set_mesh_path(const String &p_path) {
-	mesh_path_ = p_path;
+	set_mesh_paths(p_path.is_empty() ? PackedStringArray() : PackedStringArray({ p_path }));
+}
+
+// p_path's mesh; empty, and the error said, where it can't be loaded.
+static regolith::talus::Mesh load_mesh(const String &p_path) {
+	const String global = ProjectSettings::get_singleton()->globalize_path(p_path);
+	regolith::talus::Mesh mesh;
+	std::string error;
+	if (!regolith::talus::load(global.utf8().get_data(), mesh, error)) {
+		UtilityFunctions::push_error("RegolithTalus: ", String(error.c_str()));
+		return regolith::talus::Mesh();
+	}
+	return mesh;
+}
+
+void RegolithTalus::set_mesh_paths(const PackedStringArray &p_paths) {
+	mesh_paths_ = p_paths;
 	mesh_.reset();
 	materials_.reset();
 	pass_materials_.clear();
 	passes_.clear();
-	if (p_path.is_empty()) {
+	std::vector<regolith::talus::Mesh> meshes;
+	bool any = false;
+	for (const String &path : p_paths) {
+		meshes.push_back(load_mesh(path)); // one that can't be loaded keeps its place, empty
+		any = any || !meshes.back().roots.empty();
+	}
+	if (!any) {
 		return;
 	}
-	const String global = ProjectSettings::get_singleton()->globalize_path(p_path);
-	auto mesh = std::make_shared<regolith::talus::Mesh>();
-	std::string error;
-	if (!regolith::talus::load(global.utf8().get_data(), *mesh, error)) {
-		UtilityFunctions::push_error("RegolithTalus: ", String(error.c_str()));
+	auto joined = std::make_shared<regolith::talus::JoinedMesh>(regolith::talus::join(std::move(meshes)));
+	if (joined->mesh.materials.size() > MAX_MATERIALS) {
+		UtilityFunctions::push_error("RegolithTalus: ", String(", ").join(p_paths), " have more than ", int64_t(MAX_MATERIALS), " materials");
 		return;
 	}
-	if (mesh->materials.size() > MAX_MATERIALS) {
-		UtilityFunctions::push_error("RegolithTalus: ", p_path, " has more than ", int64_t(MAX_MATERIALS), " materials");
-		return;
-	}
-	mesh_ = std::move(mesh);
+	mesh_ = std::move(joined);
 	load_materials();
 	build_passes();
 }
@@ -146,10 +165,10 @@ void RegolithTalus::set_mesh_path(const String &p_path) {
 // their material passes (a plain one of the mesh's colour where a material
 // has none, or none Talus can read).
 void RegolithTalus::load_materials() {
-	std::vector<Ref<Material>> materials(mesh_->materials.size());
+	std::vector<Ref<Material>> materials(mesh_->mesh.materials.size());
 	String warnings;
-	for (size_t i = 0; i < mesh_->material_names.size(); ++i) {
-		const String name = mesh_->material_names[i].c_str();
+	for (size_t i = 0; i < mesh_->mesh.material_names.size(); ++i) {
+		const String name = mesh_->mesh.material_names[i].c_str();
 		materials[i] = ResourceLoader::get_singleton()->exists(name) ? ResourceLoader::get_singleton()->load(name) : Ref<Resource>();
 		warnings += materials[i].is_null() && !name.is_empty() ? "can't load the material " + name + "\n" : "";
 	}
@@ -159,13 +178,13 @@ void RegolithTalus::load_materials() {
 		Ref<ShaderMaterial> pass = materials[i].is_valid() ? talus_materials::material_pass(materials[i], int(i), error, warnings) : Ref<ShaderMaterial>();
 		warnings += error.is_empty() ? "" : error + "\n";
 		if (pass.is_null()) {
-			const float *albedo = mesh_->materials[i].albedo;
+			const float *albedo = mesh_->mesh.materials[i].albedo;
 			pass = talus_materials::material_pass(talus_materials::plain_material(Color(albedo[0], albedo[1], albedo[2])), int(i), error, warnings);
 		}
 		pass_materials_.push_back(pass);
 	}
 	if (!warnings.is_empty()) {
-		UtilityFunctions::push_warning("RegolithTalus ", mesh_path_, ":\n", warnings);
+		UtilityFunctions::push_warning("RegolithTalus ", String(", ").join(mesh_paths_), ":\n", warnings);
 	}
 }
 
@@ -193,20 +212,27 @@ void RegolithTalus::set_shadow_invalidation(int p_v) {
 	shadow_invalidation_ = std::clamp(p_v, int(SHADOW_INVALIDATION_AUTO), int(SHADOW_INVALIDATION_STATIC));
 }
 
-void RegolithTalus::set_instances(const Array &p_transforms) {
-	auto list = std::make_shared<std::vector<Transform3D>>();
+void RegolithTalus::set_instances(const Array &p_transforms, const PackedInt32Array &p_kinds) {
 	instances_.reset();
-	list->reserve(size_t(std::min<int64_t>(p_transforms.size(), TalusRenderer::MAX_INSTANCES)));
-	for (int64_t i = 0; i < p_transforms.size(); ++i) {
+	if (!p_kinds.is_empty() && p_kinds.size() != p_transforms.size()) {
+		UtilityFunctions::push_error("RegolithTalus.set_instances: ", p_kinds.size(), " kinds for ", p_transforms.size(), " transforms");
+		return;
+	}
+	auto list = std::make_shared<TalusInstances>();
+	const int64_t count = std::min<int64_t>(p_transforms.size(), TalusRenderer::MAX_INSTANCES);
+	if (count < p_transforms.size()) {
+		UtilityFunctions::push_error("RegolithTalus.set_instances: at most ", TalusRenderer::MAX_INSTANCES, " instances; the rest are dropped");
+	}
+	list->transforms.reserve(size_t(count));
+	for (int64_t i = 0; i < count; ++i) {
 		if (p_transforms[i].get_type() != Variant::TRANSFORM3D) {
 			UtilityFunctions::push_error("RegolithTalus.set_instances: item ", i, " is not a Transform3D");
 			return;
 		}
-		list->push_back(p_transforms[i]);
+		list->transforms.push_back(p_transforms[i]);
 	}
-	if (list->size() > size_t(TalusRenderer::MAX_INSTANCES)) {
-		UtilityFunctions::push_error("RegolithTalus.set_instances: at most ", TalusRenderer::MAX_INSTANCES, " instances; the rest are dropped");
-		list->resize(TalusRenderer::MAX_INSTANCES);
+	for (int64_t i = 0; i < std::min<int64_t>(count, p_kinds.size()); ++i) {
+		list->kinds.push_back(uint32_t(p_kinds[i])); // a negative one is past the end too: not drawn
 	}
 	instances_ = std::move(list);
 }
@@ -228,12 +254,12 @@ Dictionary RegolithTalus::get_mesh_stats() const {
 	if (!mesh_) {
 		return d;
 	}
-	d["clusters"] = int64_t(mesh_->clusters.size());
-	d["triangles"] = int64_t(mesh_->triangles.size());
-	d["placements"] = int64_t(mesh_->placements.size());
-	d["bricks"] = int64_t(mesh_->bricks.size());
-	d["voxels"] = int64_t(mesh_->voxels.size());
-	d["walk_levels"] = int64_t(mesh_->walk_levels());
+	d["clusters"] = int64_t(mesh_->mesh.clusters.size());
+	d["triangles"] = int64_t(mesh_->mesh.triangles.size());
+	d["placements"] = int64_t(mesh_->mesh.placements.size());
+	d["bricks"] = int64_t(mesh_->mesh.bricks.size());
+	d["voxels"] = int64_t(mesh_->mesh.voxels.size());
+	d["walk_levels"] = int64_t(mesh_->mesh.walk_levels());
 	return d;
 }
 

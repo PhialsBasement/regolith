@@ -81,6 +81,7 @@ add_library(regolith_core STATIC
 	core/src/talus_build.cpp
 	core/src/talus_file.cpp
 	core/src/talus_hierarchy.cpp
+	core/src/talus_join.cpp
 	core/src/talus_raytrace.cpp
 	core/src/talus_voxel.cpp
 	core/src/tile_loader.cpp

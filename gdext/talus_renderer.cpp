@@ -49,6 +49,12 @@ constexpr double HARDWARE_EDGE_PX = 32.0;
 constexpr uint32_t WALK_CAPACITY = 1u << 23;
 // instances the walk places per pass at most (a tree's leaves), 64 bytes each
 constexpr uint32_t PLACED_CAPACITY = 1u << 21;
+// the lists of a small scene have at least this much room, and a sun's
+// visible list this many entries a cluster (one per raster window it is in)
+constexpr uint64_t MIN_LIST = 1u << 16;
+constexpr uint64_t WINDOWS_PER_CLUSTER = 2;
+// a list shrinks once it is this many times too big
+constexpr uint64_t LIST_SHRINK = 4;
 constexpr uint32_t GPU_INSTANCE_BYTES = 64;
 constexpr uint32_t QUEUE_HEADER_BYTES = 16;
 constexpr uint32_t DISPATCH_BYTES = 16;
@@ -377,7 +383,7 @@ void TalusRenderer::free_all() {
 				 &depth_pipe_, &depth_shader_, &clear_shader_, &pyramid_shader_, &walk_args_shader_, &cull_shader_, &hardware_shader_,
 				 &resolve_shader_, &finish_shader_, &nearest_,
 				 &positions_, &normals_, &attributes_, &cluster_vertices_, &triangles_, &clusters_, &groups_, &nodes_, &roots_,
-				 &placements_, &materials_, &masks_, &bricks_, &voxels_, &queues_[0], &queues_[1], &walk_dispatch_, &no_mask_,
+				 &placements_, &materials_, &masks_, &bricks_, &voxels_, &meshes_, &node_kinds_, &queues_[0], &queues_[1], &walk_dispatch_, &no_mask_,
 				 &visible_pages_, &no_voxel_albedo_, &no_voxel_facing_, &voxel_view_.params, &no_scene_, &no_normal_roughness_,
 				 &no_velocity_, &no_color_ }) {
 		free_rid(rd_, *r);
@@ -462,7 +468,6 @@ bool TalusRenderer::ensure_pipelines() {
 	nearest_ = make_sampler(rd_, false, RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE, RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE);
 	for (TalusView *v : { &camera_, &sun_ }) {
 		v->params = rd_->uniform_buffer_create(PARAMS_BYTES);
-		v->visible = rd_->storage_buffer_create(VISIBLE_HEADER_BYTES + VISIBLE_CAPACITY * 2 * sizeof(uint32_t));
 		v->hardware = rd_->storage_buffer_create(HARDWARE_HEADER_BYTES + HARDWARE_CAPACITY * sizeof(uint32_t), PackedByteArray(),
 				RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 	}
@@ -477,12 +482,7 @@ bool TalusRenderer::ensure_pipelines() {
 	voxel_facing_ = no_voxel_facing_;
 	// one raster window: each entry's is moved to its corner; depth is clamped, not clipped
 	sun_.hardware_framebuffer = rd_->framebuffer_create_empty(Vector2i(SHADOW_WINDOW_TEXELS, SHADOW_WINDOW_TEXELS));
-	visible_pages_ = rd_->storage_buffer_create(VISIBLE_CAPACITY * sizeof(uint32_t));
 	sun_.hardware_pipe = make_hardware_pipeline(rd_->framebuffer_get_format(sun_.hardware_framebuffer), true);
-	for (RID &q : queues_) {
-		q = rd_->storage_buffer_create(QUEUE_HEADER_BYTES + WALK_CAPACITY * 2 * sizeof(uint32_t));
-	}
-	occluded_ = rd_->storage_buffer_create(QUEUE_HEADER_BYTES + WALK_CAPACITY * 2 * sizeof(uint32_t));
 	walk_dispatch_ = rd_->storage_buffer_create(DISPATCH_BYTES, PackedByteArray(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 	no_mask_ = small_storage(rd_, RD::DATA_FORMAT_R8_UNORM, 1, 1, RD::TEXTURE_USAGE_STORAGE_BIT);
 	no_normal_roughness_ = small_storage(rd_, RD::DATA_FORMAT_R8G8B8A8_UNORM, 1, 1, RD::TEXTURE_USAGE_STORAGE_BIT);
@@ -493,12 +493,12 @@ bool TalusRenderer::ensure_pipelines() {
 	return true;
 }
 
-void TalusRenderer::upload_mesh(const std::shared_ptr<const regolith::talus::Mesh> &p_mesh) {
+void TalusRenderer::upload_mesh(const std::shared_ptr<const regolith::talus::JoinedMesh> &p_mesh) {
 	for (RID *r : { &positions_, &normals_, &attributes_, &cluster_vertices_, &triangles_, &clusters_, &groups_, &nodes_, &roots_,
-				 &placements_, &materials_, &masks_, &bricks_, &voxels_ }) {
+				 &placements_, &materials_, &masks_, &bricks_, &voxels_, &meshes_ }) {
 		free_rid(rd_, *r);
 	}
-	const regolith::talus::Mesh &m = *p_mesh;
+	const regolith::talus::Mesh &m = p_mesh->mesh;
 	// a mesh of voxels and placements only may have no vertices or triangles
 	positions_ = nonempty_storage_of(rd_, m.positions, 3);
 	normals_ = nonempty_storage_of(rd_, m.normals, 3);
@@ -555,12 +555,16 @@ void TalusRenderer::upload_mesh(const std::shared_ptr<const regolith::talus::Mes
 	}
 	voxels_ = nonempty_storage_of(rd_, words, GPU_VOXEL_WORDS);
 	roots_ = storage_of(rd_, m.roots);
-	root_count_ = uint32_t(m.roots.size());
-	mesh_radius_ = 0.0;
-	for (uint32_t root : m.roots) {
-		const regolith::talus::Sphere &b = m.nodes[root].bounds;
-		mesh_radius_ = std::max(mesh_radius_, std::hypot(double(b.x), double(b.y), double(b.z)) + b.r);
+	words.clear();
+	for (const regolith::talus::MeshRange &range : p_mesh->ranges) {
+		const auto moves = [&](uint32_t p_material) {
+			return p_material < compiled_materials_->entries.size() && compiled_materials_->entries[p_material].moves != 0;
+		};
+		const bool moving = std::any_of(range.materials.begin(), range.materials.end(), moves);
+		words.insert(words.end(), { range.first_root, range.root_count, std::bit_cast<uint32_t>(range.radius), moving ? 1u : 0u });
 	}
+	meshes_ = storage_of(rd_, words);
+	uploaded_instances_.reset(); // which of them are drawn, and the lists' sizes, follow the meshes
 	walk_levels_ = m.walk_levels();
 	uploaded_ = p_mesh;
 }
@@ -607,16 +611,79 @@ void TalusRenderer::upload_instances() {
 	if (uploaded_instances_ == now_.instances) {
 		return;
 	}
-	std::vector<uint32_t> words;
-	words.reserve(now_.instances->size() * 12);
-	for (const Transform3D &t : *now_.instances) {
-		push_rows(words, t);
+	const std::vector<regolith::talus::MeshRange> &ranges = now_.mesh->ranges;
+	const TalusInstances &in = *now_.instances;
+	std::vector<uint32_t> words, kinds;
+	words.reserve(in.transforms.size() * 12);
+	kinds.reserve(in.transforms.size());
+	uint64_t clusters = 0, items = 0, placed = 0;
+	for (size_t i = 0; i < in.transforms.size(); ++i) {
+		const uint32_t kind = in.kinds.empty() ? 0 : in.kinds[i];
+		if (kind >= ranges.size()) {
+			WARN_PRINT_ONCE("RegolithTalus: an instance names a mesh past the end of mesh_paths; it isn't drawn.");
+			continue;
+		}
+		push_rows(words, in.transforms[i]);
+		kinds.push_back(kind);
+		clusters += ranges[kind].clusters;
+		items += ranges[kind].items;
+		placed += ranges[kind].placed;
 	}
 	free_rid(rd_, node_instances_);
-	node_instances_ = storage_of(rd_, words);
-	node_instance_count_ = uint32_t(now_.instances->size());
+	free_rid(rd_, node_kinds_);
+	node_instances_ = nonempty_storage_of(rd_, words, 12);
+	node_kinds_ = nonempty_storage_of(rd_, kinds, 1);
+	node_instance_count_ = uint32_t(kinds.size());
 	uploaded_instances_ = now_.instances;
+	size_lists(clusters, items, placed);
 	shadows_.forget_pages(); // the casters moved: no page drawn before is right
+}
+
+namespace {
+
+// Room for p_asked entries in a list that has p_have: as it is while that is
+// enough and not far too much, else with some to spare, up to p_most.
+uint32_t list_capacity(uint64_t p_asked, uint32_t p_have, uint32_t p_most) {
+	const uint64_t need = std::min<uint64_t>(p_asked + MIN_LIST, p_most);
+	if (p_have >= need && p_have <= need * LIST_SHRINK) {
+		return p_have;
+	}
+	return uint32_t(std::min<uint64_t>(need + need / 2, p_most));
+}
+
+} // namespace
+
+void TalusRenderer::ensure_visible(TalusView &r_view, uint32_t p_capacity) {
+	if (p_capacity == r_view.visible_capacity && r_view.visible.is_valid()) {
+		return;
+	}
+	free_rid(rd_, r_view.visible);
+	r_view.visible = rd_->storage_buffer_create(VISIBLE_HEADER_BYTES + p_capacity * 2 * uint32_t(sizeof(uint32_t)));
+	r_view.visible_capacity = p_capacity;
+}
+
+// A view asks at most for everything below its instances: the camera once,
+// the sun once per clipmap level.
+void TalusRenderer::size_lists(uint64_t p_clusters, uint64_t p_items, uint64_t p_placed) {
+	const uint64_t levels = TalusShadows::LEVEL_COUNT;
+	camera_.placed_capacity = list_capacity(p_placed, camera_.placed_capacity, PLACED_CAPACITY);
+	sun_.placed_capacity = list_capacity(p_placed * levels, sun_.placed_capacity, PLACED_CAPACITY);
+	ensure_visible(camera_, list_capacity(p_clusters, camera_.visible_capacity, VISIBLE_CAPACITY));
+	const uint32_t sun_before = sun_.visible_capacity;
+	ensure_visible(sun_, list_capacity(p_clusters * levels * WINDOWS_PER_CLUSTER, sun_.visible_capacity, VISIBLE_CAPACITY));
+	if (sun_.visible_capacity != sun_before || !visible_pages_.is_valid()) {
+		free_rid(rd_, visible_pages_);
+		visible_pages_ = rd_->storage_buffer_create(sun_.visible_capacity * uint32_t(sizeof(uint32_t)));
+	}
+	const uint32_t walk = list_capacity(p_items * levels, walk_capacity_, WALK_CAPACITY);
+	if (walk == walk_capacity_ && occluded_.is_valid()) {
+		return;
+	}
+	walk_capacity_ = walk;
+	for (RID *q : { &queues_[0], &queues_[1], &occluded_ }) {
+		free_rid(rd_, *q);
+		*q = rd_->storage_buffer_create(QUEUE_HEADER_BYTES + walk * 2 * uint32_t(sizeof(uint32_t)));
+	}
 }
 
 // p_view's own instances: the node's, mapped by p_node_to_view (from
@@ -632,7 +699,9 @@ void TalusRenderer::expand_instances(const TalusView &p_view, const Transform3D 
 	const int64_t list = rd_->compute_list_begin();
 	rd_->compute_list_bind_compute_pipeline(list, instances_pipe_);
 	rd_->compute_list_bind_uniform_set(list, set_of(instances_shader_, { uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, node_instances_),
-																		   uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, p_view.instances) }),
+																		   uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, p_view.instances),
+																		   uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, node_kinds_),
+																		   uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, meshes_) }),
 			0);
 	rd_->compute_list_set_push_constant(list, bytes_of(push.data(), push.size() * 4), uint32_t(push.size() * 4));
 	rd_->compute_list_dispatch(list, groups(int(node_instance_count_ * p_levels), CULL_LOCAL), 1, 1);
@@ -641,13 +710,14 @@ void TalusRenderer::expand_instances(const TalusView &p_view, const Transform3D 
 
 void TalusRenderer::ensure_view(TalusView &r_view, uint32_t p_instance_count) {
 	r_view.instance_count = p_instance_count;
-	if (p_instance_count <= r_view.instance_capacity && r_view.instances.is_valid()) {
+	// the view's own instances, then room for those the walk places
+	const uint64_t need = uint64_t(p_instance_count) + r_view.placed_capacity;
+	if (r_view.instances.is_valid() && need <= r_view.instance_capacity && r_view.instance_capacity <= need * LIST_SHRINK) {
 		return;
 	}
-	// the view's own instances, then room for those the walk places
 	free_rid(rd_, r_view.instances);
-	r_view.instances = rd_->storage_buffer_create(uint32_t((uint64_t(p_instance_count) + PLACED_CAPACITY) * GPU_INSTANCE_BYTES));
-	r_view.instance_capacity = p_instance_count;
+	r_view.instances = rd_->storage_buffer_create(uint32_t(need * GPU_INSTANCE_BYTES));
+	r_view.instance_capacity = uint32_t(need);
 }
 
 // No attachments, no depth test, no culling (compute dropped back faces):
@@ -793,7 +863,7 @@ std::vector<Ref<RDUniform>> TalusRenderer::uniforms(const TalusView &p_view, int
 		uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 20, voxels_), uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 25, visible_pages_),
 		image(26, mask_), image(29, voxel_albedo_), image(30, voxel_facing_), uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 31, attributes_),
 		uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 32, masks_), uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 33, scene_),
-		uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 37, occluded_) };
+		uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 37, occluded_), uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 41, meshes_) };
 	shadows_.add_uniforms(u);
 	return u;
 }
@@ -819,7 +889,7 @@ void TalusRenderer::upload_params(const TalusView &p_view, const Projection &p_p
 	for (double x : { std::fabs(double(p_proj.columns[1].y)) * p_size.y * 0.5, error, f.near, 0.0 }) {
 		push_word(u, x);
 	}
-	u.insert(u.end(), { p_view.instance_count, VISIBLE_CAPACITY, uint32_t(pyramid_sizes_.size()), uint32_t(f.debug_view) });
+	u.insert(u.end(), { p_view.instance_count, p_view.visible_capacity, uint32_t(pyramid_sizes_.size()), uint32_t(f.debug_view) });
 	for (double x : { double(f.sun.x), double(f.sun.y), double(f.sun.z), f.sun_energy }) {
 		push_word(u, x);
 	}
@@ -834,14 +904,14 @@ void TalusRenderer::upload_params(const TalusView &p_view, const Projection &p_p
 	for (double x : { double(HARDWARE_CAPACITY), HARDWARE_EDGE_PX, 0.0, 0.0 }) {
 		push_word(u, x);
 	}
-	u.insert(u.end(), { WALK_CAPACITY, root_count_, PLACED_CAPACITY, uint32_t(p_view.kind) });
+	u.insert(u.end(), { walk_capacity_, 0u, p_view.placed_capacity, uint32_t(p_view.kind) });
 	u.insert(u.end(), { p_shadow_on ? 1u : 0u, uint32_t(frame_count_), 0u, 0u });
 	const VoxelRegion none;
 	const VoxelRegion &r = p_region ? *p_region : none;
 	for (int32_t x : { r.from.x, r.from.y, r.from.z, 0, r.size.x, r.size.y, r.size.z, 0 }) {
 		u.push_back(std::bit_cast<uint32_t>(x));
 	}
-	for (double x : { f.cull_margin, mesh_radius_, 0.0, 0.0 }) {
+	for (double x : { f.cull_margin, 0.0, 0.0, 0.0 }) {
 		push_word(u, x);
 	}
 	rd_->buffer_update(p_view.params, 0, uint32_t(u.size() * 4), bytes_of(u.data(), u.size() * 4));
@@ -1107,7 +1177,7 @@ bool TalusRenderer::take_frame() {
 		std::lock_guard<std::mutex> guard(mutex_);
 		now_ = frame_;
 	}
-	if (!now_.mesh || !now_.materials || !now_.instances || now_.instances->empty()) {
+	if (!now_.mesh || !now_.materials || !now_.instances || now_.instances->transforms.empty()) {
 		return false;
 	}
 	if (compiled_materials_ != now_.materials) {
@@ -1120,7 +1190,7 @@ bool TalusRenderer::take_frame() {
 		upload_mesh(now_.mesh);
 	}
 	upload_instances();
-	return true;
+	return node_instance_count_ > 0;
 }
 
 // The region SDFGI is voxelizing, from patch 0007's RenderSceneData.get_sdfgi_region;
@@ -1167,6 +1237,8 @@ void TalusRenderer::voxelize(RenderData *p_data) {
 	voxel_view_.instances = sun_.instances;
 	voxel_view_.visible = sun_.visible;
 	voxel_view_.hardware = sun_.hardware;
+	voxel_view_.visible_capacity = sun_.visible_capacity;
+	voxel_view_.placed_capacity = sun_.placed_capacity;
 	voxel_view_.instance_count = node_instance_count_ * VOXEL_AXES;
 	// SDFGI's voxels are coarser than any wind: it doesn't run there
 	expand_instances(voxel_view_, world_to_voxels * now_.node, VOXEL_AXES, 0);

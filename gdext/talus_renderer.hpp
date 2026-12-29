@@ -25,6 +25,12 @@
 
 namespace godot {
 
+// Where the node's meshes stand, and which of them each is.
+struct TalusInstances {
+	std::vector<Transform3D> transforms;
+	std::vector<uint32_t> kinds; // into JoinedMesh::ranges, one per transform; empty: all the first
+};
+
 // What the node hands the render thread each frame.
 struct TalusFrame {
 	enum DebugView {
@@ -33,11 +39,11 @@ struct TalusFrame {
 		DEBUG_TRIANGLES,
 	};
 
-	std::shared_ptr<const regolith::talus::Mesh> mesh;
+	std::shared_ptr<const regolith::talus::JoinedMesh> mesh;
 	// what the raster needs of the mesh's materials, made with it
 	std::shared_ptr<const talus_materials::RasterMaterials> materials;
 	// relative to the node; shared, so a frame copies no list
-	std::shared_ptr<const std::vector<Transform3D>> instances;
+	std::shared_ptr<const TalusInstances> instances;
 	Transform3D node; // global
 	Vector3 sun; // global, toward the sun
 	double sun_energy = 0.0;
@@ -66,7 +72,9 @@ struct TalusView {
 	};
 	RID params, instances, visible, hardware;
 	uint32_t instance_count = 0;
-	uint32_t instance_capacity = 0; // the instances it has room for, before the placed ones
+	uint32_t instance_capacity = 0; // the instances it has room for, the placed ones counted
+	uint32_t placed_capacity = 0; // those the walk may place, after its own
+	uint32_t visible_capacity = 0; // clusters its visible list has room for
 	RID hardware_framebuffer, hardware_pipe;
 	Kind kind = CAMERA;
 };
@@ -121,7 +129,7 @@ private:
 	// this frame's data from the node, the mesh and instances uploaded; false for nothing to draw
 	bool take_frame();
 	static bool region_of(RenderData *p_data, VoxelRegion &r_region);
-	void upload_mesh(const std::shared_ptr<const regolith::talus::Mesh> &p_mesh);
+	void upload_mesh(const std::shared_ptr<const regolith::talus::JoinedMesh> &p_mesh);
 	void read_timings(bool p_diagnostics);
 	void ensure_screen(const Vector2i &p_size);
 	void make_surface(const Vector2i &p_size);
@@ -130,6 +138,9 @@ private:
 	void use_scene(RenderSceneData *p_scene);
 	void ensure_view(TalusView &r_view, uint32_t p_instance_count);
 	void upload_instances();
+	// the lists sized for what this many instances can ask of them
+	void size_lists(uint64_t p_clusters, uint64_t p_items, uint64_t p_placed);
+	void ensure_visible(TalusView &r_view, uint32_t p_capacity);
 	// p_wind_levels: the copies (levels) in which instances within the wind distance run their vertex()
 	void expand_instances(const TalusView &p_view, const Transform3D &p_node_to_view, uint32_t p_levels, uint32_t p_wind_levels);
 	uint32_t wind_levels(const Clipmap &p_clipmap) const;
@@ -181,20 +192,19 @@ private:
 	// the raster's dispatch from the visible list's count
 	RID raster_args_shader_, raster_args_pipe_;
 	// the node's instances, uploaded when they change
-	std::shared_ptr<const std::vector<Transform3D>> uploaded_instances_;
-	RID node_instances_;
+	std::shared_ptr<const TalusInstances> uploaded_instances_;
+	RID node_instances_, node_kinds_;
 	uint32_t node_instance_count_ = 0;
 	RID nearest_;
 	// the mesh, uploaded once
-	std::shared_ptr<const regolith::talus::Mesh> uploaded_;
+	std::shared_ptr<const regolith::talus::JoinedMesh> uploaded_;
 	RID positions_, normals_, attributes_, cluster_vertices_, triangles_, clusters_, groups_, nodes_, roots_, placements_, materials_,
-			masks_, bricks_, voxels_;
+			masks_, bricks_, voxels_, meshes_;
 	uint32_t walk_levels_ = 0;
-	uint32_t root_count_ = 0;
-	double mesh_radius_ = 0.0; // m, its frame: the farthest its roots reach from its origin
 	// the walk's two queues, each level reading one and writing the other,
 	// and the next level's dispatch size
 	RID queues_[2], walk_dispatch_;
+	uint32_t walk_capacity_ = 0; // what each queue and the occluded list have room for
 	// what the camera's main pass found occluded, for its post pass (a queue's layout)
 	RID occluded_;
 	// the queue the walk's first level reads, where it reads one (the post pass's)
