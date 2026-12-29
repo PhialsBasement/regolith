@@ -6,13 +6,16 @@
 
 #include <godot_cpp/classes/editor_plugin.hpp>
 
+#include "regolith_export.hpp"
+
 namespace godot {
 
 class Label;
 
 // The editor side: on a stock or single-precision Godot, a big
 // warning when the project opens (dismissable per project) and
-// a red notice in the 3D toolbar that stays.
+// a red notice in the 3D toolbar that stays. It also adds
+// RegolithExportPlugin to every export.
 class RegolithEditorPlugin : public EditorPlugin {
 	GDCLASS(RegolithEditorPlugin, EditorPlugin)
 
@@ -28,6 +31,7 @@ private:
 	void on_action(const StringName &p_action, Object *p_dialog);
 
 	Label *notice_ = nullptr;
+	Ref<RegolithExportPlugin> export_plugin_;
 };
 
 } // namespace godot

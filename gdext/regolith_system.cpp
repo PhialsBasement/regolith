@@ -243,7 +243,7 @@ void RegolithSystem::_bind_methods() {
 }
 
 String RegolithSystem::get_version() const {
-	return "0.4.0-m4";
+	return "1.1.2";
 }
 
 Dictionary RegolithSystem::self_test() const {

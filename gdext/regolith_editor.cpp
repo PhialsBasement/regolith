@@ -29,6 +29,8 @@ void RegolithEditorPlugin::_bind_methods() {
 }
 
 void RegolithEditorPlugin::_enter_tree() {
+	export_plugin_.instantiate();
+	add_export_plugin(export_plugin_);
 	if (regolith_engine_warning().is_empty()) {
 		return;
 	}
@@ -46,6 +48,8 @@ void RegolithEditorPlugin::_enter_tree() {
 }
 
 void RegolithEditorPlugin::_exit_tree() {
+	remove_export_plugin(export_plugin_);
+	export_plugin_.unref();
 	if (notice_) {
 		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU, notice_);
 		notice_->queue_free();

@@ -15,6 +15,7 @@
 #include "regolith_clouds.hpp"
 #include "regolith_precipitation.hpp"
 #include "regolith_editor.hpp"
+#include "regolith_export.hpp"
 #include "regolith_weather.hpp"
 #include "regolith_collider.hpp"
 #include "regolith_system.hpp"
@@ -26,6 +27,7 @@ namespace {
 
 void initialize_regolith(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
+		GDREGISTER_INTERNAL_CLASS(RegolithExportPlugin);
 		GDREGISTER_INTERNAL_CLASS(RegolithEditorPlugin);
 		EditorPlugins::add_by_type<RegolithEditorPlugin>();
 		return;

@@ -171,6 +171,7 @@ if(REGOLITH_BUILD_GDEXTENSION)
 		gdext/talus_shadows.cpp
 		gdext/regolith_editor.cpp
 		gdext/regolith_engine.cpp
+		gdext/regolith_export.cpp
 		gdext/regolith_volume.cpp
 		gdext/regolith_precipitation.cpp
 		gdext/surface_domains.cpp

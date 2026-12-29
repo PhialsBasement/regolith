@@ -428,6 +428,9 @@ multi-gigabyte packs, ship them as loose files beside the
 executable, at the same relative path (`res://data/x.rgp` as
 `data/x.rgp`): Regolith uses those directly, with no copy.
 
+Talus meshes (`.rgt`) always ship as loose files, the same way.
+Talus's shader sources go into the export by themselves.
+
 ## License
 
 Copyright (c) 2026 PhialsBasement. Regolith is licensed under the
