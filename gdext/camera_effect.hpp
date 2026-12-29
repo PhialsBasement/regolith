@@ -16,8 +16,9 @@ class Camera3D;
 // by instance id: it can be freed while the effect is on it.
 class CameraEffect {
 public:
-	// onto p_cam, off any camera it was on
-	void attach(Camera3D *p_cam, const Ref<CompositorEffect> &p_effect);
+	// onto p_cam, off any camera it was on: last, or before the first effect
+	// of class p_before there
+	void attach(Camera3D *p_cam, const Ref<CompositorEffect> &p_effect, const StringName &p_before = StringName());
 	void detach(const Ref<CompositorEffect> &p_effect);
 
 private:

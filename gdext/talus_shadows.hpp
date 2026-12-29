@@ -72,7 +72,8 @@ public:
 	void make_pages(int64_t p_list, const std::vector<Ref<RDUniform>> &p_camera, const std::vector<Ref<RDUniform>> &p_shadow,
 			RID p_depth, RID p_sampler, const Vector2i &p_size);
 	// The shadow mask from the pages drawn.
-	void project(int64_t p_list, const std::vector<Ref<RDUniform>> &p_camera, RID p_depth, RID p_sampler, const Vector2i &p_size);
+	// p_others: other Talus nodes' surfaces may be on screen too
+	void project(int64_t p_list, const std::vector<Ref<RDUniform>> &p_camera, RID p_depth, RID p_sampler, const Vector2i &p_size, bool p_others);
 	// pages given out and turned away last frame (a GPU read: diagnostics only)
 	void read_counts(uint32_t &r_allocated, uint32_t &r_overflowed) const;
 	// what last frame drew is no longer right (the casters changed): nothing is kept next frame

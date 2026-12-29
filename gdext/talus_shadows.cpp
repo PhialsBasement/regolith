@@ -363,10 +363,12 @@ void TalusShadows::make_pages(int64_t p_list, const std::vector<Ref<RDUniform>> 
 	}
 }
 
-void TalusShadows::project(int64_t p_list, const std::vector<Ref<RDUniform>> &p_camera, RID p_depth, RID p_sampler, const Vector2i &p_size) {
+void TalusShadows::project(int64_t p_list, const std::vector<Ref<RDUniform>> &p_camera, RID p_depth, RID p_sampler, const Vector2i &p_size, bool p_others) {
 	rd_->compute_list_bind_compute_pipeline(p_list, project_pipe_);
 	rd_->compute_list_bind_uniform_set(p_list, set_of(project_shader_, p_camera), 0);
 	rd_->compute_list_bind_uniform_set(p_list, set_of(project_shader_, { sampled(0, p_sampler, p_depth) }, 1), 1);
+	const uint32_t push[4] = { p_others ? 1u : 0u, 0u, 0u, 0u };
+	rd_->compute_list_set_push_constant(p_list, bytes_of(push, sizeof(push)), sizeof(push));
 	rd_->compute_list_dispatch(p_list, groups(p_size.x, SCREEN_LOCAL), groups(p_size.y, SCREEN_LOCAL), 1);
 }
 

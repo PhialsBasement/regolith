@@ -20,6 +20,10 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #include "regolith_talus_shadow.glsli"
 
+layout(push_constant, std430) uniform Push {
+	uvec4 others; // x: other Talus nodes' surfaces may be on screen (1) or not
+} push;
+
 // directional shadow defaults
 const uint SMRT_RAYS = 7u; // SMRT.RayCountDirectional
 const int SMRT_SAMPLES_PER_RAY = 8; // SMRT.SamplesPerRayDirectional
@@ -276,9 +280,9 @@ void main() {
 		return;
 	}
 	float depth = screen_depth(pix);
-	if (depth <= 0.0) {
-		imageStore(shadow_mask, pix, vec4(1.0));
-		return; // the sky
+	float lit = imageLoad(shadow_mask, pix).r; // by the Talus nodes before this one
+	if (depth <= 0.0 || lit <= 0.0) {
+		return; // the sky, or in shadow already
 	}
 	vec3 view = view_position(vec2(pix) + 0.5, depth);
 	VisibleSurface surface;
@@ -290,6 +294,8 @@ void main() {
 		foliage = is_voxel(c) || cluster_material(c).flags.x != 0u;
 	} else {
 		normal = depth_normal(pix, view);
+		// perhaps another node's leaf, which its own back doesn't shadow
+		foliage = push.others.x != 0u && dot(normal, params.sun.xyz) < 0.0;
 	}
-	imageStore(shadow_mask, pix, vec4(trace_directional(pix, view, normal, foliage)));
+	imageStore(shadow_mask, pix, vec4(lit * trace_directional(pix, view, normal, foliage)));
 }

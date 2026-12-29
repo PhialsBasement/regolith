@@ -9,6 +9,7 @@
 #include <cfloat>
 #include <cmath>
 #include <iterator>
+#include <unordered_map>
 
 #include <godot_cpp/classes/rd_pipeline_color_blend_state.hpp>
 #include <godot_cpp/classes/rd_pipeline_color_blend_state_attachment.hpp>
@@ -100,6 +101,15 @@ constexpr double NS_PER_MS = 1e6;
 // the shadow mask, where Godot's patch 0006 looks for it
 const char *const MASK_CONTEXT = "screen_shadow";
 
+// One sun's mask in one set of render buffers, shared by every Talus node
+// drawn there (patch 0006 takes one sun's). Render thread only.
+struct SharedMask {
+	RID light;
+	bool begun = false; // cleared to lit this frame: the next node's shadows multiply in
+	int nodes = 0; // with shadows to draw this frame
+};
+std::unordered_map<uint64_t, SharedMask> shared_masks; // by the render buffers' instance id
+
 // the cull's passes, as regolith_talus_cull.glsl's PASS_*
 constexpr uint32_t PASS_ONE = 0;
 constexpr uint32_t PASS_MAIN = 1;
@@ -115,6 +125,7 @@ const char *const STAMP_RASTER = "Talus raster";
 const char *const STAMP_HARDWARE = "Talus hardware";
 const char *const STAMP_POST = "Talus post";
 const char *const STAMP_RESOLVE = "Talus resolve";
+const char *const STAMP_SHADOW_START = "Talus shadow start";
 const char *const STAMP_SHADOW_PAGES = "Talus shadow pages";
 const char *const STAMP_SHADOW_CULL = "Talus shadow cull";
 const char *const STAMP_SHADOW_RASTER = "Talus shadow raster";
@@ -132,7 +143,7 @@ const TimingSpan SPANS[] = {
 	{ STAMP_RASTER, STAMP_HARDWARE, "hardware_ms" },
 	{ STAMP_HARDWARE, STAMP_POST, "post_ms" },
 	{ STAMP_POST, STAMP_RESOLVE, "resolve_ms" },
-	{ STAMP_RESOLVE, STAMP_SHADOW_PAGES, "shadow_pages_ms" },
+	{ STAMP_SHADOW_START, STAMP_SHADOW_PAGES, "shadow_pages_ms" },
 	{ STAMP_SHADOW_PAGES, STAMP_SHADOW_DRAW, "shadow_draw_ms" },
 	{ STAMP_SHADOW_PAGES, STAMP_SHADOW_CULL, "shadow_cull_ms" },
 	{ STAMP_SHADOW_CULL, STAMP_SHADOW_RASTER, "shadow_raster_ms" },
@@ -656,22 +667,36 @@ RID TalusRenderer::make_hardware_pipeline(int64_t p_format, bool p_depth_clamp) 
 			multisample, depth, blend);
 }
 
-// The shadow mask in the render buffers, named for this frame's sun (any
-// other sun's taken out first); Godot shades that light with it.
-RID TalusRenderer::ensure_mask(const Ref<RenderSceneBuffersRD> &p_buffers, const Vector2i &p_size) {
-	const StringName name = vformat("light_%d", now_.sun_light.get_id());
-	if (!p_buffers->has_texture(MASK_CONTEXT, name)) {
-		p_buffers->clear_context(MASK_CONTEXT);
-		p_buffers->create_texture(MASK_CONTEXT, name, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT,
-				RD::TEXTURE_SAMPLES_1, p_size, 1, 1, true, false);
+// The shadow mask in the render buffers, named for this frame's sun; Godot
+// shades that light with it. The frame's first node takes out any other
+// sun's and starts it lit; invalid for a node under another sun than that.
+RID TalusRenderer::share_mask(const Ref<RenderSceneBuffersRD> &p_buffers, const Vector2i &p_size) {
+	SharedMask &shared = shared_masks[p_buffers->get_instance_id()];
+	if (shared.begun && shared.light != now_.sun_light) {
+		WARN_PRINT_ONCE("RegolithTalus nodes on one camera are shadowed from one DirectionalLight3D: another node's sun_path is used.");
+		return RID();
 	}
+	const StringName name = vformat("light_%d", now_.sun_light.get_id());
+	if (!p_buffers->has_texture(MASK_CONTEXT, name) || shared.light != now_.sun_light) {
+		p_buffers->clear_context(MASK_CONTEXT);
+		p_buffers->create_texture(MASK_CONTEXT, name, RD::DATA_FORMAT_R8_UNORM,
+				RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, p_size, 1, 1,
+				true, false);
+	}
+	const RID mask = p_buffers->get_texture(MASK_CONTEXT, name);
+	if (!shared.begun) {
+		rd_->texture_clear(mask, Color(1.0, 1.0, 1.0, 1.0), 0, 1, 0, 1);
+	}
+	shared.light = now_.sun_light;
+	shared.begun = true;
 	mask_buffers_ = p_buffers;
-	return p_buffers->get_texture(MASK_CONTEXT, name);
+	return mask;
 }
 
 void TalusRenderer::release_mask() {
 	if (mask_buffers_.is_valid()) {
-		mask_buffers_->clear_context(MASK_CONTEXT);
+		mask_buffers_->clear_context(MASK_CONTEXT); // another node's shadows start a new one
+		shared_masks.erase(mask_buffers_->get_instance_id());
 		mask_buffers_.unref();
 	}
 }
@@ -949,8 +974,25 @@ void TalusRenderer::build_pyramid(int p_index, RID p_depth, const Vector2i &p_si
 	rd_->compute_list_end();
 }
 
-// The sun's virtual shadow map for this frame, and the mask from it.
-void TalusRenderer::draw_shadows(const Transform3D &p_camera, const Projection &p_proj, const Vector2i &p_size, RID p_depth, const Vector3 &p_sun) {
+void TalusRenderer::shade_sun(RenderData *p_data) {
+	Ref<RenderSceneBuffersRD> buffers = p_data ? Ref<RenderSceneBuffersRD>(p_data->get_render_scene_buffers()) : Ref<RenderSceneBuffersRD>();
+	if (!shadow_due_ || buffers.is_null()) {
+		return;
+	}
+	shadow_due_ = false;
+	const RID mask = share_mask(buffers, screen_);
+	if (!mask.is_valid()) {
+		return;
+	}
+	mask_ = mask;
+	rd_->capture_timestamp(STAMP_SHADOW_START);
+	draw_shadows(previous_camera_, previous_projection_, screen_, buffers->get_depth_layer(0), sun_world_,
+			shared_masks[buffers->get_instance_id()].nodes > 1);
+}
+
+// The sun's virtual shadow map for this frame, and its shadows into the mask.
+void TalusRenderer::draw_shadows(const Transform3D &p_camera, const Projection &p_proj, const Vector2i &p_size, RID p_depth, const Vector3 &p_sun,
+		bool p_others) {
 	const Clipmap clipmap = Clipmap::around(p_camera, p_proj, p_size.x, p_sun);
 	shadows_.update(clipmap, p_camera.basis, now_.sun_source_radius);
 	// the instances in light space (the camera at the origin), once per level
@@ -965,7 +1007,7 @@ void TalusRenderer::draw_shadows(const Transform3D &p_camera, const Projection &
 	draw_view(sun_);
 	rd_->capture_timestamp(STAMP_SHADOW_DRAW);
 	list = rd_->compute_list_begin();
-	shadows_.project(list, uniforms(camera_, 1), p_depth, nearest_, p_size);
+	shadows_.project(list, uniforms(camera_, 1), p_depth, nearest_, p_size, p_others);
 	rd_->compute_list_end();
 	rd_->capture_timestamp(STAMP_SHADOW_PROJECT);
 	shadows_.keep_for_next(uniforms(sun_, 1));
@@ -1008,6 +1050,11 @@ void TalusRenderer::prepare(RenderData *p_data) {
 	}
 	rd_ = rd;
 	++frame_count_;
+	shadow_due_ = false;
+	if (const auto shared = shared_masks.find(buffers->get_instance_id()); shared != shared_masks.end() && shared->second.begun) {
+		shared->second.begun = false; // a new frame: every node prepares before any draws shadows
+		shared->second.nodes = 0;
+	}
 	const Vector2i size = buffers->get_internal_size();
 	if (size.x <= 0 || size.y <= 0 || !take_frame()) {
 		now_.mesh.reset(); // nothing to finish
@@ -1027,13 +1074,13 @@ void TalusRenderer::prepare(RenderData *p_data) {
 	previous_projection_ = proj;
 	has_previous_ = true;
 	// the sun into view space for lighting; the clipmap is laid out in the world
-	const Vector3 sun_world = now_.sun.normalized();
+	sun_world_ = now_.sun.normalized();
 	now_.sun = to_view.basis.xform(now_.sun).normalized();
 	shadow_on_ = now_.sun_light.is_valid() && now_.sun_energy > 0.0;
 	if (!shadow_on_) {
 		release_mask();
 	}
-	mask_ = shadow_on_ ? ensure_mask(buffers, size) : no_mask_;
+	mask_ = no_mask_; // shared once every node has drawn (shade_sun)
 	ensure_view(camera_, node_instance_count_);
 	expand_instances(camera_, to_view * now_.node, 1, 1);
 	upload_params(camera_, proj, size, camera, to_previous_clip, shadow_on_);
@@ -1049,8 +1096,9 @@ void TalusRenderer::prepare(RenderData *p_data) {
 	draw_camera(depth, size);
 	resolve(buffers, depth, size);
 	rd_->capture_timestamp(STAMP_RESOLVE);
-	if (shadow_on_) {
-		draw_shadows(camera, proj, size, depth, sun_world);
+	shadow_due_ = shadow_on_;
+	if (shadow_due_) {
+		++shared_masks[buffers->get_instance_id()].nodes;
 	}
 }
 

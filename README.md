@@ -282,6 +282,10 @@ a vertex, and `wind_distance` to stop it running far away. A
 it to a `ShaderMaterial` first. `talus_bake IN.glb OUT.rgt` bakes from
 glTF outside Godot.
 
+Several `RegolithTalus` nodes on one camera shadow each other and the
+rest of the scene; give them all the same `sun_path`. Each takes about
+a gigabyte of video memory, so keep them few.
+
 Talus needs Godot with Regolith's patches (0005 to 0007) and a GPU with
 64-bit image atomics; without them it says so once and draws nothing.
 

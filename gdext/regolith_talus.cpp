@@ -66,6 +66,16 @@ void RegolithTalusVoxelEffect::_render_callback(int32_t p_type, RenderData *p_da
 	}
 }
 
+RegolithTalusShadowEffect::RegolithTalusShadowEffect() {
+	set_effect_callback_type(EFFECT_CALLBACK_TYPE_PRE_OPAQUE);
+}
+
+void RegolithTalusShadowEffect::_render_callback(int32_t p_type, RenderData *p_data) {
+	if (p_type == EFFECT_CALLBACK_TYPE_PRE_OPAQUE && renderer_) {
+		renderer_->shade_sun(p_data);
+	}
+}
+
 RegolithTalusFinishEffect::RegolithTalusFinishEffect() {
 	set_effect_callback_type(EFFECT_CALLBACK_TYPE_POST_OPAQUE);
 }
@@ -235,6 +245,8 @@ void RegolithTalus::_enter_tree() {
 		renderer_ = std::make_shared<TalusRenderer>();
 		prepass_.instantiate();
 		prepass_->set_renderer(renderer_);
+		shadow_.instantiate();
+		shadow_->set_renderer(renderer_);
 		finish_.instantiate();
 		finish_->set_renderer(renderer_);
 		voxelize_.instantiate();
@@ -249,6 +261,7 @@ void RegolithTalus::_exit_tree() {
 		return;
 	}
 	prepass_camera_.detach(prepass_);
+	shadow_camera_.detach(shadow_);
 	finish_camera_.detach(finish_);
 	voxelize_camera_.detach(voxelize_);
 	passes_.clear();
@@ -262,7 +275,10 @@ void RegolithTalus::_process(double p_delta) {
 	if (!cam || !renderer_) {
 		return;
 	}
-	prepass_camera_.attach(cam, prepass_);
+	// every node's prepass before any node's shadows: a shadow falls on
+	// what all of them drew
+	prepass_camera_.attach(cam, prepass_, RegolithTalusShadowEffect::get_class_static());
+	shadow_camera_.attach(cam, shadow_);
 	finish_camera_.attach(cam, finish_);
 	voxelize_camera_.attach(cam, voxelize_);
 	passes_.bind(renderer_->get_surface());

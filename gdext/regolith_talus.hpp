@@ -24,8 +24,7 @@ namespace godot {
 
 // Talus before Godot's opaque pass: clusters chosen, culled and drawn on
 // the GPU, their depth written into Godot's, the surface under each pixel
-// resolved for the material passes, and the sun's virtual shadow map with
-// the shadow mask Godot's lit pass multiplies the sun by (engine patch 0006).
+// resolved for the material passes.
 class RegolithTalusEffect : public CompositorEffect {
 	GDCLASS(RegolithTalusEffect, CompositorEffect)
 
@@ -38,6 +37,24 @@ public:
 
 protected:
 	static void _bind_methods();
+
+private:
+	std::shared_ptr<TalusRenderer> renderer_;
+};
+
+// Then, still before the opaque pass and once every Talus node on the
+// camera has drawn: the sun's virtual shadow map, and the shadow mask
+// Godot's lit pass multiplies the sun by (engine patch 0006).
+class RegolithTalusShadowEffect : public CompositorEffect {
+	GDCLASS(RegolithTalusShadowEffect, CompositorEffect)
+
+public:
+	RegolithTalusShadowEffect();
+	void set_renderer(const std::shared_ptr<TalusRenderer> &p_renderer) { renderer_ = p_renderer; }
+	void _render_callback(int32_t p_type, RenderData *p_data) override;
+
+protected:
+	static void _bind_methods() {}
 
 private:
 	std::shared_ptr<TalusRenderer> renderer_;
@@ -151,9 +168,10 @@ private:
 	bool diagnostics_ = false;
 	std::shared_ptr<TalusRenderer> renderer_;
 	Ref<RegolithTalusEffect> prepass_;
+	Ref<RegolithTalusShadowEffect> shadow_;
 	Ref<RegolithTalusFinishEffect> finish_;
 	Ref<RegolithTalusVoxelEffect> voxelize_;
-	CameraEffect prepass_camera_, finish_camera_, voxelize_camera_;
+	CameraEffect prepass_camera_, shadow_camera_, finish_camera_, voxelize_camera_;
 };
 
 } // namespace godot

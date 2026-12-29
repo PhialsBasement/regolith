@@ -78,11 +78,12 @@ struct VoxelRegion {
 	RID albedo, facing;
 };
 
-// Talus on the GPU, in two steps of Godot's frame: before its opaque pass
+// Talus on the GPU, in three steps of Godot's frame: before its opaque pass
 // (clusters chosen and drawn into the visibility image, its depth into
-// Godot's, the surface under each pixel resolved for the material passes;
-// with a sun, its virtual shadow map drawn and projected into a shadow
-// mask Godot's lit pass reads), and after it (its motion vectors). Its
+// Godot's, the surface under each pixel resolved for the material passes);
+// once every Talus node has done that, with a sun, its virtual shadow map
+// drawn and projected into the shadow mask Godot's lit pass reads, one mask
+// for all the nodes; and after the opaque pass (its motion vectors). Its
 // material passes, Godot instances, shade it in Godot's opaque pass.
 // Called on the render thread only, but for set_frame, get_timings and
 // get_surface.
@@ -102,6 +103,8 @@ public:
 	SurfaceTextures get_surface();
 
 	void prepare(RenderData *p_data);
+	// its shadows into the sun's mask, after every node's prepare
+	void shade_sun(RenderData *p_data);
 	// after Godot's opaque pass: Talus's motion vectors, and its debug views
 	void finish(RenderData *p_data);
 	// Talus into the SDFGI region being voxelized, as SDFGI's own meshes are
@@ -133,7 +136,7 @@ private:
 	RID make_hardware_pipeline(int64_t p_format, bool p_depth_clamp);
 	RID ensure_depth_framebuffer(RID p_depth);
 	void write_depth(RID p_depth);
-	RID ensure_mask(const Ref<RenderSceneBuffersRD> &p_buffers, const Vector2i &p_size);
+	RID share_mask(const Ref<RenderSceneBuffersRD> &p_buffers, const Vector2i &p_size);
 	std::vector<Ref<RDUniform>> uniforms(const TalusView &p_view, int p_in) const;
 	// p_proj and p_size are the camera's, p_view_to_world the view's; p_to_previous_clip the camera view's to last frame's clip
 	void upload_params(const TalusView &p_view, const Projection &p_proj, const Vector2i &p_size, const Transform3D &p_view_to_world,
@@ -151,7 +154,8 @@ private:
 	void post_step(uint32_t p_step);
 	// the depth pyramid p_index from Godot's depth (with Talus's in it)
 	void build_pyramid(int p_index, RID p_depth, const Vector2i &p_size);
-	void draw_shadows(const Transform3D &p_camera, const Projection &p_proj, const Vector2i &p_size, RID p_depth, const Vector3 &p_sun);
+	// p_others: another Talus node has shadows to draw this frame too
+	void draw_shadows(const Transform3D &p_camera, const Projection &p_proj, const Vector2i &p_size, RID p_depth, const Vector3 &p_sun, bool p_others);
 	void free_screen();
 	void free_all();
 
@@ -203,10 +207,12 @@ private:
 	RID mask_; // this frame's shadow mask, or the stand-in
 	RID no_mask_; // bound where there is no shadow mask
 	bool shadow_on_ = false;
+	bool shadow_due_ = false; // prepared this frame, its shadows not drawn yet
+	Vector3 sun_world_; // this frame's, toward the sun
 	Ref<RenderSceneBuffersRD> mask_buffers_; // where the mask was last added
 	// Godot's scene data this frame (TIME, the TAA jitters), else a stand-in of its size
 	RID scene_, no_scene_;
-	// last frame's camera, for motion vectors
+	// last frame's camera, for motion vectors; this frame's once prepared
 	Transform3D previous_camera_;
 	Projection previous_projection_;
 	bool has_previous_ = false;

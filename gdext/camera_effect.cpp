@@ -10,7 +10,7 @@
 
 namespace godot {
 
-void CameraEffect::attach(Camera3D *p_cam, const Ref<CompositorEffect> &p_effect) {
+void CameraEffect::attach(Camera3D *p_cam, const Ref<CompositorEffect> &p_effect, const StringName &p_before) {
 	if (p_cam->get_instance_id() == camera_id_) {
 		return;
 	}
@@ -21,7 +21,11 @@ void CameraEffect::attach(Camera3D *p_cam, const Ref<CompositorEffect> &p_effect
 		p_cam->set_compositor(c);
 	}
 	TypedArray<Ref<CompositorEffect>> fx = c->get_compositor_effects();
-	fx.push_back(p_effect);
+	int64_t at = 0;
+	while (at < fx.size() && (p_before.is_empty() || !Object::cast_to<Object>(fx[at]) || !Object::cast_to<Object>(fx[at])->is_class(p_before))) {
+		++at;
+	}
+	fx.insert(at, p_effect);
 	c->set_compositor_effects(fx);
 	camera_id_ = p_cam->get_instance_id();
 }
