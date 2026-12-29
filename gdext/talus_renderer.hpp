@@ -131,7 +131,7 @@ private:
 	static bool region_of(RenderData *p_data, VoxelRegion &r_region);
 	void upload_mesh(const std::shared_ptr<const regolith::talus::JoinedMesh> &p_mesh);
 	void read_timings(bool p_diagnostics);
-	void ensure_screen(const Vector2i &p_size);
+	void ensure_screen(const Vector2i &p_size, const Vector2i &p_window);
 	void make_surface(const Vector2i &p_size);
 	void free_retired(bool p_all);
 	void resolve(const Ref<RenderSceneBuffersRD> &p_buffers, RID p_depth, const Vector2i &p_size);
@@ -168,6 +168,8 @@ private:
 	// p_others: another Talus node has shadows to draw this frame too
 	void draw_shadows(const Transform3D &p_camera, const Projection &p_proj, const Vector2i &p_size, RID p_depth, const Vector3 &p_sun, bool p_others);
 	void free_screen();
+	void free_depth_framebuffer();
+	void replace_surface(const SurfaceTextures &p_surface, const Vector2i &p_size);
 	void free_all();
 
 	std::mutex mutex_;
@@ -240,6 +242,7 @@ private:
 	RID cull_pyramid_;
 	std::vector<Vector2i> pyramid_sizes_;
 	SurfaceTextures surface_; // read under mutex_ by get_surface
+	Vector2i surface_size_; // at least the screen's
 	// surfaces of a former size, freed once no frame in flight still reads them
 	struct Retired {
 		SurfaceTextures textures;

@@ -306,7 +306,7 @@ TalusRenderer::~TalusRenderer() {
 	if (!rd_) {
 		return;
 	}
-	free_screen();
+	replace_surface(SurfaceTextures(), Vector2i());
 	free_retired(true);
 	free_all();
 }
@@ -351,23 +351,35 @@ void TalusRenderer::free_screen() {
 	pyramid_sizes_.clear();
 	has_previous_pyramid_ = false;
 	cull_pyramid_ = RID();
-	for (RID *r : { &depth_framebuffer_, &camera_.hardware_framebuffer, &vis_image_, &pyramid_[0], &pyramid_[1] }) {
+	free_depth_framebuffer();
+	for (RID *r : { &camera_.hardware_framebuffer, &vis_image_, &pyramid_[0], &pyramid_[1] }) {
 		free_rid(rd_, *r);
 	}
-	// the material passes may read the surface a few frames yet
-	{
-		std::lock_guard<std::mutex> guard(mutex_);
-		retired_.push_back({ surface_, frame_count_ });
-		surface_ = SurfaceTextures();
-	}
 	screen_ = Vector2i();
+}
+
+// Godot frees it itself with the depth texture it is on, when its buffers change.
+void TalusRenderer::free_depth_framebuffer() {
+	if (depth_framebuffer_.is_valid() && rd_->framebuffer_is_valid(depth_framebuffer_)) {
+		rd_->free_rid(depth_framebuffer_);
+	}
+	depth_framebuffer_ = RID();
+}
+
+// p_surface in place of the surface textures, which the material passes may read a few frames yet.
+void TalusRenderer::replace_surface(const SurfaceTextures &p_surface, const Vector2i &p_size) {
+	std::lock_guard<std::mutex> guard(mutex_);
+	retired_.push_back({ surface_, frame_count_ });
+	surface_ = p_surface;
+	surface_size_ = p_size;
 }
 
 void TalusRenderer::free_all() {
 	if (!rd_) {
 		return;
 	}
-	free_screen(); // its surface is retired: a material pass may still be bound to it
+	free_screen();
+	replace_surface(SurfaceTextures(), Vector2i()); // retired: a material pass may still be bound to it
 	shadows_.free_all();
 	for (TalusView *v : { &camera_, &sun_ }) {
 		for (RID *r : { &v->params, &v->instances, &v->visible, &v->hardware, &v->hardware_pipe, &v->hardware_framebuffer }) {
@@ -569,7 +581,8 @@ void TalusRenderer::upload_mesh(const std::shared_ptr<const regolith::talus::Joi
 	uploaded_ = p_mesh;
 }
 
-void TalusRenderer::ensure_screen(const Vector2i &p_size) {
+// p_window: the window's size, the most a render scale up to 1 asks for
+void TalusRenderer::ensure_screen(const Vector2i &p_size, const Vector2i &p_window) {
 	if (p_size == screen_) {
 		return;
 	}
@@ -592,7 +605,12 @@ void TalusRenderer::ensure_screen(const Vector2i &p_size) {
 	if (!camera_.hardware_pipe.is_valid()) {
 		camera_.hardware_pipe = make_hardware_pipeline(rd_->framebuffer_get_format(camera_.hardware_framebuffer), false);
 	}
-	make_surface(p_size);
+	// The material passes take new surface textures a frame late, and would shade
+	// that frame from the old: so they are the window's size, and stay as the
+	// render scale changes, drawn into and read in the corner it covers.
+	if (p_size.x > surface_size_.x || p_size.y > surface_size_.y) {
+		make_surface(p_size.max(p_window));
+	}
 	screen_ = p_size;
 }
 
@@ -602,8 +620,7 @@ void TalusRenderer::make_surface(const Vector2i &p_size) {
 	for (int i = 0; i < talus_materials::SURFACE_COUNT; ++i) {
 		surface[i] = small_storage(rd_, SURFACE_FORMATS[i], p_size.x, p_size.y, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT);
 	}
-	std::lock_guard<std::mutex> guard(mutex_);
-	surface_ = surface;
+	replace_surface(surface, p_size);
 }
 
 // the node's instances to the GPU, when the node gave new ones
@@ -776,7 +793,7 @@ RID TalusRenderer::ensure_depth_framebuffer(RID p_depth) {
 	if (depth_framebuffer_.is_valid() && rd_->framebuffer_is_valid(depth_framebuffer_) && depth_fb_depth_ == p_depth) {
 		return depth_framebuffer_;
 	}
-	free_rid(rd_, depth_framebuffer_);
+	free_depth_framebuffer();
 	TypedArray<RID> attachments;
 	attachments.push_back(p_depth);
 	depth_framebuffer_ = rd_->framebuffer_create(attachments);
@@ -1133,7 +1150,7 @@ void TalusRenderer::prepare(RenderData *p_data) {
 	}
 	free_retired(false);
 	read_timings(now_.diagnostics);
-	ensure_screen(size);
+	ensure_screen(size, buffers->get_target_size());
 	use_scene(scene);
 	const Transform3D camera = scene->get_cam_transform();
 	const Transform3D to_view = camera.affine_inverse();
