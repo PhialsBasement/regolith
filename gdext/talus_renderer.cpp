@@ -1080,7 +1080,7 @@ void TalusRenderer::shade_sun(RenderData *p_data) {
 // The sun's virtual shadow map for this frame, and its shadows into the mask.
 void TalusRenderer::draw_shadows(const Transform3D &p_camera, const Projection &p_proj, const Vector2i &p_size, RID p_depth, const Vector3 &p_sun,
 		bool p_others) {
-	const Clipmap clipmap = Clipmap::around(p_camera, p_proj, p_size.x, p_sun);
+	const Clipmap clipmap = Clipmap::around(p_camera, p_proj, p_size.x, shadows_.hold_sun(p_sun));
 	shadows_.update(clipmap, p_camera.basis, now_.sun_source_radius);
 	// the instances in light space (the camera at the origin), once per level
 	const Transform3D to_light(clipmap.world_to_light, -clipmap.world_to_light.xform(p_camera.origin));

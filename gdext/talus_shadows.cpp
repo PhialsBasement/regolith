@@ -59,7 +59,7 @@ constexpr uint32_t ALLOCATE_CLEAR = 3;
 constexpr uint32_t SHADOW_VIEW_BYTES = 36 * sizeof(uint32_t); // a ShadowView, as regolith_talus_common.glsli's
 // the shadow HZB: 2 x 2 pool texels per texel at mip 0, to one per page at its last mip
 constexpr int HZB_MIPS = 7;
-// a sun turned by more than this (radians) since last frame: its shadow depth culls nothing
+// the shadow's sun follows the real one in turns of more than this (radians)
 constexpr double SAME_SUN_RADIANS = 1e-6;
 constexpr int LINEAR_LOCAL = 64;
 constexpr int SCREEN_LOCAL = 8;
@@ -216,6 +216,14 @@ bool TalusShadows::ensure(RenderingDevice *p_rd, const Dictionary &p_generated) 
 	return true;
 }
 
+Vector3 TalusShadows::hold_sun(const Vector3 &p_toward_sun) {
+	// between unit vectors this close, the distance is the angle
+	if (held_sun_.distance_to(p_toward_sun) > SAME_SUN_RADIANS) {
+		held_sun_ = p_toward_sun;
+	}
+	return held_sun_;
+}
+
 void TalusShadows::update(const Clipmap &p_clipmap, const Basis &p_camera_basis, double p_source_radius) {
 	std::vector<uint32_t> words;
 	for (const ShadowLevel &l : p_clipmap.levels) {
@@ -242,10 +250,8 @@ void TalusShadows::update(const Clipmap &p_clipmap, const Basis &p_camera_basis,
 	// light space is camera relative: a point here is shifted by the cameras' difference in last frame's
 	world_to_light_ = p_clipmap.world_to_light;
 	camera_light_ = p_clipmap.camera_light;
-	const bool same_sun = previous_world_to_light_.get_column(2).angle_to(world_to_light_.get_column(2)) < SAME_SUN_RADIANS &&
-			previous_world_to_light_.get_column(0).angle_to(world_to_light_.get_column(0)) < SAME_SUN_RADIANS;
 	const Vector3 shift = camera_light_ - previous_camera_light_;
-	const bool same_light = has_previous_ && same_sun;
+	const bool same_light = has_previous_ && previous_world_to_light_ == world_to_light_;
 	for (double x : { double(shift.x), double(shift.y), double(shift.z), same_light ? 1.0 : 0.0 }) {
 		push_word(words, x);
 	}

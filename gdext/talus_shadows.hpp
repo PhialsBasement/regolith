@@ -55,6 +55,9 @@ public:
 	bool ensure(RenderingDevice *p_rd, const Dictionary &p_generated);
 	void free_all();
 
+	// The sun this frame's shadow is drawn from: held while the real one has
+	// barely turned, so kept pages never drift from where they are read.
+	Vector3 hold_sun(const Vector3 &p_toward_sun);
 	// This frame's clipmap and sun; their GPU data uploaded.
 	void update(const Clipmap &p_clipmap, const Basis &p_camera_basis, double p_source_radius);
 	// Bindings 21 to 24, 28 and 34 to 36 of the shared set.
@@ -102,6 +105,7 @@ private:
 	// last frame's depth culls this frame's under the same sun
 	Basis world_to_light_, previous_world_to_light_;
 	Vector3 camera_light_, previous_camera_light_;
+	Vector3 held_sun_; // toward the sun, unit; zero before the first frame
 	bool has_previous_ = false;
 	// the page cache: per physical page its state (regolith_talus_common.glsli's
 	// PhysicalPages); each level's absolute centre this frame and last; the frame's number
