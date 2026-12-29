@@ -1,0 +1,49 @@
+From: Regolith <regolith@localhost>
+Subject: [PATCH] Physics: a body's motion tests only the triangles it can reach
+
+GodotPhysics3D's test_body_motion (move_and_slide, floor snap) gave
+concave shapes an AABB along the world's axes to pick triangles by. On
+ground tilted against those axes, as nearly all of a planet is, a thin
+motion got a box metres wide, and every triangle in it was tested about
+ten times over. A 12 m floor snap on 0.33 m triangles took 15 ms at
+55 degrees. The moving shape's own range along the ground's axes is
+used now: 0.06 ms at any tilt, with the same results.
+---
+diff --git a/modules/godot_physics_3d/godot_space_3d.cpp b/modules/godot_physics_3d/godot_space_3d.cpp
+index 28e6d6641a..e95563cc22 100644
+--- a/modules/godot_physics_3d/godot_space_3d.cpp
++++ b/modules/godot_physics_3d/godot_space_3d.cpp
+@@ -810,6 +810,9 @@ bool GodotSpace3D::test_body_motion(GodotBody3D *p_body, const PhysicsServer3D::
+ 
+ 		int amount = _cull_aabb_for_body(p_body, motion_aabb);
+ 
++		// No AABB hint for the concave shapes below: motion_aabb lies along the world's
++		// axes, and on a tilted ground it holds hundreds of triangles the motion never
++		// nears. Without it the moving shape's own range along the ground's axes is used.
+ 		for (int j = 0; j < p_body->get_shape_count(); j++) {
+ 			if (p_body->is_shape_disabled(j)) {
+ 				continue;
+@@ -855,12 +858,12 @@ bool GodotSpace3D::test_body_motion(GodotBody3D *p_body, const PhysicsServer3D::
+ 
+ 				Transform3D col_obj_xform = col_obj->get_transform() * col_obj->get_shape_transform(shape_idx);
+ 				//test initial overlap, does it collide if going all the way?
+-				if (GodotCollisionSolver3D::solve_distance(&mshape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, point_A, point_B, motion_aabb, &sep_axis)) {
++				if (GodotCollisionSolver3D::solve_distance(&mshape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, point_A, point_B, AABB(), &sep_axis)) {
+ 					continue;
+ 				}
+ 				sep_axis = motion_normal;
+ 
+-				if (!GodotCollisionSolver3D::solve_distance(body_shape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, point_A, point_B, motion_aabb, &sep_axis)) {
++				if (!GodotCollisionSolver3D::solve_distance(body_shape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, point_A, point_B, AABB(), &sep_axis)) {
+ 					stuck = true;
+ 					break;
+ 				}
+@@ -876,7 +879,7 @@ bool GodotSpace3D::test_body_motion(GodotBody3D *p_body, const PhysicsServer3D::
+ 
+ 					Vector3 lA, lB;
+ 					Vector3 sep = motion_normal; //important optimization for this to work fast enough
+-					bool collided = !GodotCollisionSolver3D::solve_distance(&mshape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, lA, lB, motion_aabb, &sep);
++					bool collided = !GodotCollisionSolver3D::solve_distance(&mshape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, lA, lB, AABB(), &sep);
+ 
+ 					if (collided) {
+ 						hi = fraction;

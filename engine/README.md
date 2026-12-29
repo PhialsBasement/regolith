@@ -18,6 +18,7 @@ Applied in order to the `4.7.2-stable` tag:
 | `0006` screen shadow mask | a compositor effect can shadow a directional light: Godot multiplies that light's shadow by an R8 texture the effect puts in the render buffers (context `screen_shadow`, name `light_` and the light's RID id, from `Light3D.get_light_rid()`) |
 | `0007` SDFGI voxelize callback | a compositor effect of type `EFFECT_CALLBACK_TYPE_SDFGI_VOXELIZE` runs for each region SDFGI voxelizes, with `RenderSceneData.get_sdfgi_region()` describing it, so geometry the effect draws itself counts in global illumination |
 | `0008` physics rays from their start | GodotPhysics 3D and 2D `intersect_ray` measure the nearest hit from the ray's start, not the world origin: in a double build far from the origin (2 AU) every ray found nothing |
+| `0009` body motion on tilted ground | GodotPhysics 3D's body motion test (`move_and_slide`, floor snap) picks a concave shape's triangles along the shape's own axes, not the world's: on a planet's tilted ground a 12 m floor snap over 0.33 m triangles takes 0.05 ms instead of 15 |
 
 Regolith's terrain shaders depend on the first three. Together they're
 the difference between a smooth frame rate and a slideshow. The fourth
