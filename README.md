@@ -250,8 +250,9 @@ ask from a worker.
 
 ## Forests: Talus
 
-`RegolithTalus` draws one very detailed mesh at up to 123,361 places
-with no LOD models. The mesh is stored as a hierarchy of small triangle
+`RegolithTalus` is Nanite-style level of detail for Godot, made for
+forests: after the idea behind Unreal's Nanite, it draws one very
+detailed mesh at up to 123,361 places with no LOD models. The mesh is stored as a hierarchy of small triangle
 clusters (`.rgt`), and each frame the GPU picks the coarsest ones whose
 error stays under a pixel (`error_pixels`), so a tree keeps its leaves
 up close and costs little far away. Foliage can turn to voxels at a

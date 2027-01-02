@@ -7,7 +7,7 @@
 
 // The sun's shadow on screen from its virtual shadow map, for a
 // directional light: a screen-space ray first, to get clear of the
-// receiver, then shadow map ray tracing (SMRT): rays toward random points
+// receiver, then rays traced through the shadow map: toward random points
 // of the sun's disc, each stepping through the shadow map from its far end
 // back to the receiver, an occluder found where the ray passes behind the
 // stored depth. The share of rays that get through is the shadow. Foliage
@@ -25,19 +25,19 @@ layout(push_constant, std430) uniform Push {
 } push;
 
 // directional shadow defaults
-const uint SMRT_RAYS = 7u; // SMRT.RayCountDirectional
-const int SMRT_SAMPLES_PER_RAY = 8; // SMRT.SamplesPerRayDirectional
-const uint SMRT_ADAPTIVE_RAYS = 1u; // SMRT.AdaptiveRayCount
-const float SMRT_RAY_LENGTH_SCALE = 1.5; // SMRT.RayLengthScaleDirectional: of the distance to the camera
-const float SMRT_TEXEL_DITHER_SCALE = 2.0; // SMRT.TexelDitherScaleDirectional
-const float SMRT_EXTRAPOLATE_MAX_SLOPE_M = 0.05; // SMRT.ExtrapolateMaxSlopeDirectional: 5 cm
-const float SCREEN_RAY_LENGTH = 0.015; // ScreenRayLength: of the scene depth
+const uint SHADOW_RAYS = 7u; // the most rays a pixel traces toward the sun
+const int SAMPLES_PER_RAY = 8; // shadow map samples along each ray
+const uint EARLY_STOP_RAY = 1u; // from this ray on, pixels traced together stop once all are fully lit
+const float RAY_LENGTH_SCALE = 1.5; // a ray's length, of the distance to the camera
+const float TEXEL_DITHER_SCALE = 2.0; // how far ray starts are spread, hiding the map's texels
+const float EXTRAPOLATE_MAX_SLOPE_M = 0.05; // the steepest an occluder is carried on behind itself
+const float SCREEN_RAY_LENGTH = 0.015; // the screen-space ray's length, of the scene depth
 const int SCREEN_RAY_SAMPLES = 4;
-const float NORMAL_BIAS = 0.0005; // NormalBias 0.5, per thousand of the distance
+const float NORMAL_BIAS = 0.0005; // how far a ray starts off its surface, of the distance to the camera
 const float MIN_NORMAL_BIAS_M = 0.0002; // 0.02 cm
 const float BACKFACE_MIN_SIN = 0.1; // about 5 degrees of slack for normals
 const float DEPTH_SLOPE_CLAMP = 0.05; // of the slope bias, in depth per uv
-const float SMRT_COMPARE_SCALE = 1.05; // the relative slack of a depth compare
+const float DEPTH_COMPARE_SLACK = 1.05; // the relative slack of a depth compare
 const float DEPTH_HISTORY_NOT_SET = -10000.0;
 
 // ---- noise (a hash in place of blue noise) ----
@@ -60,15 +60,15 @@ float pixel_noise(ivec2 p_pixel) {
 	return fract(52.9829189 * fract(dot(vec2(p_pixel), vec2(0.06711056, 0.00583715))));
 }
 
-// VirtualShadowMapGetRandomSample: per ray, one point on the disc, one texel dither
+// per ray, random numbers for its point on the sun's disc (xy) and its texel dither (zw)
 vec4 ray_random(ivec2 p_pixel, uint p_ray) {
 	const vec2 R2 = vec2(0.754877669, 0.569840296);
 	ivec2 a = ivec2(fract(float(p_ray) * R2) * 1024.0);
-	ivec2 b = ivec2(fract(float(p_ray + SMRT_RAYS) * R2) * 1024.0);
+	ivec2 b = ivec2(fract(float(p_ray + SHADOW_RAYS) * R2) * 1024.0);
 	return vec4(hash2(p_pixel + a), hash2(p_pixel + b));
 }
 
-// UniformSampleDiskConcentric
+// the unit square onto the unit disc, evenly: squares become rings [Shirley and Chiu 1997]
 vec2 disc_point(vec2 p_e) {
 	vec2 p = 2.0 * p_e - 0.99999994;
 	vec2 a = abs(p);
@@ -87,8 +87,8 @@ vec2 level_uv_from(uint p_from, uint p_to, vec2 p_uv) {
 }
 
 // The stored depth at level p_level's uv, in that level's depth: from the
-// level itself, or the next coarser with a page mapped there
-// (SampleVirtualShadowMapClipmap); false where none has one.
+// level itself, or the next coarser with a page mapped there; false where
+// none has one.
 bool sample_depth(uint p_level, vec2 p_uv, out float r_depth) {
 	for (uint level = p_level; level < level_count(); level++) {
 		vec2 uv = level_uv_from(p_level, level, p_uv);
@@ -108,7 +108,7 @@ bool sample_depth(uint p_level, vec2 p_uv, out float r_depth) {
 	return false;
 }
 
-// The finest level with a page mapped at p_light, from p_level up (GetMappedClipmap).
+// The finest level with a page mapped at p_light, from p_level up.
 uint mapped_level(uint p_level, vec3 p_light) {
 	for (uint level = p_level; level < level_count(); level++) {
 		vec2 uv = level_uvz(level, p_light).xy;
@@ -124,18 +124,18 @@ uint mapped_level(uint p_level, vec3 p_light) {
 
 // ---- the rays ----
 
-// SMRTRayCast: from the far end back to the start, true when the ray is
-// found to pass behind an occluder.
-bool smrt_ray_cast(uint p_level, vec3 p_start_uvz, vec3 p_step_uvz, float p_extrapolate_slope, float p_step_offset) {
+// Steps the ray from its far end back to the start: true when it is found
+// to pass behind an occluder.
+bool is_ray_blocked(uint p_level, vec3 p_start_uvz, vec3 p_step_uvz, float p_extrapolate_slope, float p_step_offset) {
 	float history = DEPTH_HISTORY_NOT_SET;
 	float history_time = -1.0;
 	float slope = 0.0;
 	float previous_reference = -1.0;
-	const float time_scale = -1.0 / float(SMRT_SAMPLES_PER_RAY);
+	const float time_scale = -1.0 / float(SAMPLES_PER_RAY);
 	float time_bias = 1.0 + (1.0 - p_step_offset) * time_scale;
-	for (int i = 0; i <= SMRT_SAMPLES_PER_RAY; i++) {
+	for (int i = 0; i <= SAMPLES_PER_RAY; i++) {
 		float u = time_scale * float(i) + time_bias;
-		float time = i == SMRT_SAMPLES_PER_RAY ? 0.0 : u * u;
+		float time = i == SAMPLES_PER_RAY ? 0.0 : u * u;
 		vec3 uvz = p_start_uvz + p_step_uvz * time;
 		float reference = uvz.z;
 		float depth;
@@ -152,7 +152,7 @@ bool smrt_ray_cast(uint p_level, vec3 p_start_uvz, vec3 p_step_uvz, float p_extr
 			previous_reference = reference;
 			continue;
 		}
-		float tolerance = abs(reference - previous_reference) * SMRT_COMPARE_SCALE;
+		float tolerance = abs(reference - previous_reference) * DEPTH_COMPARE_SLACK;
 		bool behind = depth - reference > tolerance;
 		float compared = depth;
 		float since = time - history_time;
@@ -172,8 +172,7 @@ bool smrt_ray_cast(uint p_level, vec3 p_start_uvz, vec3 p_step_uvz, float p_extr
 	return false;
 }
 
-// VirtualShadowMapScreenRayCast: how far toward the sun the ray can start,
-// clear of the receiver on screen
+// How far toward the sun the ray can start, clear of the receiver on screen.
 float screen_ray_cast(vec3 p_view, vec3 p_direction, float p_length, float p_dither) {
 	vec4 start_clip = params.proj * vec4(p_view, 1.0);
 	vec4 end_clip = params.proj * vec4(p_view + p_direction * p_length, 1.0);
@@ -197,7 +196,7 @@ float screen_ray_cast(vec3 p_view, vec3 p_direction, float p_length, float p_dit
 }
 
 // The receiver's normal in uv and depth of a level: the slope a texel's
-// dither moves the depth by (ComputeDepthSlopeDirectionalUV)
+// dither moves the depth by.
 vec2 depth_slope_uv(uint p_level, vec3 p_light_normal) {
 	mat4 proj = shadow_views[p_level].proj;
 	vec3 n = p_light_normal / vec3(0.5 * proj[0][0], 0.5 * proj[1][1], proj[2][2]);
@@ -207,7 +206,7 @@ vec2 depth_slope_uv(uint p_level, vec3 p_light_normal) {
 	return clamp(-n.xy / n.z, -DEPTH_SLOPE_CLAMP, DEPTH_SLOPE_CLAMP);
 }
 
-// The share of the sun reaching p_view (TraceDirectional).
+// The share of the sun reaching p_view.
 float trace_directional(ivec2 p_pixel, vec3 p_view, vec3 p_normal, bool p_foliage) {
 	vec3 sun = params.sun.xyz;
 	float source_radius = shadow.clipmap.w;
@@ -230,14 +229,14 @@ float trace_directional(ivec2 p_pixel, vec3 p_view, vec3 p_normal, bool p_foliag
 	mat4 proj = shadow_views[level].proj;
 	vec3 to_uvz = vec3(0.5 * proj[0][0], 0.5 * proj[1][1], proj[2][2]);
 	float absolute_level = shadow.clipmap.x + float(level);
-	float dither = (0.5 / VSM_TEXELS_XY) * SMRT_TEXEL_DITHER_SCALE * distance * CLIPMAP_UNITS_PER_METRE /
+	float dither = (0.5 / VSM_TEXELS_XY) * TEXEL_DITHER_SCALE * distance * CLIPMAP_UNITS_PER_METRE /
 			exp2(absolute_level - shadow.clipmap.z);
 	vec2 slope = depth_slope_uv(level, to_light(p_normal));
-	float ray_length = SMRT_RAY_LENGTH_SCALE * distance;
-	float extrapolate_slope = abs(SMRT_EXTRAPOLATE_MAX_SLOPE_M * to_uvz.z);
+	float ray_length = RAY_LENGTH_SCALE * distance;
+	float extrapolate_slope = abs(EXTRAPOLATE_MAX_SLOPE_M * to_uvz.z);
 	uint misses = 0u;
 	uint ray = 0u;
-	for (; ray < SMRT_RAYS; ray++) {
+	for (; ray < SHADOW_RAYS; ray++) {
 		vec4 random = ray_random(p_pixel, ray);
 		// toward a point of the sun's disc; the sun is +z in light space
 		vec3 direction = normalize(vec3(disc_point(random.xy) * source_radius, 1.0));
@@ -245,17 +244,17 @@ float trace_directional(ivec2 p_pixel, vec3 p_view, vec3 p_normal, bool p_foliag
 		vec3 start = level_uvz(level, light + direction * ray_offset);
 		float bias = max(0.0, 2.0 * max(0.0, dot(slope, texel_offset)) - abs(ray_offset * to_uvz.z));
 		start += vec3(texel_offset, bias);
-		bool hit = smrt_ray_cast(level, start, direction * ray_length * to_uvz, extrapolate_slope, noise);
+		bool hit = is_ray_blocked(level, start, direction * ray_length * to_uvz, extrapolate_slope, noise);
 		misses += hit ? 0u : 1u;
 		// adaptive: every lane missed the first ray, or every lane hit them all so far
 		if (ray == 0u && subgroupAll(!hit)) {
 			break;
 		}
-		if (ray >= SMRT_ADAPTIVE_RAYS && subgroupAll(misses == 0u)) {
+		if (ray >= EARLY_STOP_RAY && subgroupAll(misses == 0u)) {
 			break;
 		}
 	}
-	return float(misses) / float(min(ray + 1u, SMRT_RAYS));
+	return float(misses) / float(min(ray + 1u, SHADOW_RAYS));
 }
 
 // ---- the receiver ----

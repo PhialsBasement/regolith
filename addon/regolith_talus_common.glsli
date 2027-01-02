@@ -496,7 +496,7 @@ uint receiver_bits_in(uvec2 p_lo, uvec2 p_hi) {
 
 // Some screen pixel looks up a shadow within texels p_texels (lo, hi
 // inclusive) of level p_level: tested at the mip where they span at most
-// two words a side (IntersectMask8x8).
+// two words a side.
 bool has_receiver(uint p_level, uvec4 p_texels) {
 	uvec4 blocks = p_texels / RECEIVER_BLOCK_TEXELS;
 	uint mip = 0u;
@@ -720,7 +720,7 @@ vec3 drawn_normal(DrawnTriangle p_d) {
 	return p_d.weights.x * vertex_normal(v.x) + p_d.weights.y * vertex_normal(v.y) + p_d.weights.z * vertex_normal(v.z);
 }
 
-// The voxel of brick p_brick under view point p_p (ReconstructVoxel), the
+// The voxel of brick p_brick under view point p_p, the
 // brick moved as its material moves it; and r_rest, p_p in the instance's frame unmoved.
 Voxel drawn_voxel(uint p_instance, Cluster p_c, uint p_brick, vec3 p_p, out vec3 r_rest) {
 	Brick brick = bricks[p_c.bricks.x + p_brick];

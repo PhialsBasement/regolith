@@ -127,7 +127,7 @@ bool covers(Material p_m, Triangle p_t, vec3 p_b, vec3 p_inv_w) {
 // The pixels (x offsets from the row's first, inclusive) of a row where
 // every barycentric is at least 0: each, p_b at the first pixel stepping
 // p_step per pixel, bounds x from below where it grows, from above where
-// it shrinks (RasterizeTri_Scanline). Empty (x > y) where the row misses.
+// it shrinks. Empty (x > y) where the row misses.
 ivec2 row_span(vec3 p_b, vec3 p_step, int p_width) {
 	float lo = 0.0, hi = float(p_width);
 	for (int k = 0; k < 3; k++) {

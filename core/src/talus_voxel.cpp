@@ -67,7 +67,7 @@ std::array<double, 2> disk_point(const std::array<double, 2> &p_u) {
 	return { r * std::cos(theta), r * std::sin(theta) };
 }
 
-// A ray through a unit voxel at the origin (GenerateRay): a uniform
+// A ray through a unit voxel at the origin: a uniform
 // direction and a disk offset across it, kept only if it crosses the
 // voxel, started where it enters. origin, direction, length.
 struct VoxelRay {
@@ -206,7 +206,7 @@ void eigen_solve(const Sggx &p_s, double r_values[3], double r_v[3][3]) {
 	}
 }
 
-// FitIsotropic: the axis set apart from the two most alike, and the spread
+// One axis and a spread for the distribution: the axis set apart from the two most alike
 VoxelAttributes fit(const Sggx &p_s) {
 	double values[3], v[3][3];
 	eigen_solve(p_s, values, v);
@@ -247,7 +247,7 @@ VoxelAttributes fit(const Sggx &p_s) {
 
 // ---- candidate voxels ----
 
-// 2D edge test with a pixel extent and the top-left fill rule (Rasterizer::IsCovered)
+// 2D edge test with a pixel extent and the top-left fill rule
 bool edge_covers(double p_ex, double p_ey, double p_vx, double p_vy, double p_cx, double p_cy, double p_extent) {
 	double b = p_ey * (p_vx - p_cx) - p_ex * (p_vy - p_cy);
 	b += std::fabs(p_ey) * p_extent + std::fabs(p_ex) * p_extent;
@@ -261,7 +261,7 @@ bool covers(const double p_t[3][3], int p_a, int p_b, double p_plane_c, double p
 	const double sign = p_plane_c >= 0.0 ? 1.0 : -1.0;
 	const int next[3] = { 1, 2, 0 };
 	for (int k = 0; k < 3; ++k) {
-		// edges 12, 20, 01 against vertices 1, 2, 0 (as FTriangle3f)
+		// edges 12, 20, 01 against vertices 1, 2, 0
 		const int from = next[k], to = next[next[k]];
 		const double ex = sign * (p_t[from][p_a] - p_t[to][p_a]), ey = sign * (p_t[from][p_b] - p_t[to][p_b]);
 		if (!edge_covers(ex, ey, p_t[from][p_a], p_t[from][p_b], p_cx, p_cy, p_extent)) {
@@ -271,7 +271,7 @@ bool covers(const double p_t[3][3], int p_a, int p_b, double p_plane_c, double p
 	return true;
 }
 
-// 26-separating conservative voxelization of a triangle in voxel units (VoxelizeTri26)
+// 26-separating conservative voxelization of a triangle in voxel units
 template <typename F>
 void voxelize_triangle(const double p_t[3][3], F &&p_write) {
 	const double e01[3] = { p_t[0][0] - p_t[1][0], p_t[0][1] - p_t[1][1], p_t[0][2] - p_t[1][2] };
@@ -459,7 +459,7 @@ VoxelAttributes voxel_of(const Sampled &p_sample) {
 	return v;
 }
 
-// ---- bricks (VoxelsToBricks) ----
+// ---- bricks: the voxels in blocks of 4x4x4 ----
 
 void to_bricks(VoxelMap &r_map, const std::vector<VoxelKey> &p_keys, const std::vector<Sampled> &p_samples, VoxelResult &r_out) {
 	std::set<VoxelKey> cells;

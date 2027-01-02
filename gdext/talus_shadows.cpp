@@ -23,13 +23,13 @@ namespace {
 constexpr int FIRST_LEVEL = TalusShadows::FIRST_LEVEL;
 constexpr int LAST_LEVEL = TalusShadows::LAST_LEVEL;
 constexpr int LEVEL_COUNT = TalusShadows::LEVEL_COUNT;
-// levels whose pages at the camera are always drawn (r.Shadow.Virtual.Clipmap.First/LastCoarseLevel)
+// levels whose pages at the camera are always drawn: coarse shadow for rays that leave the finer pages
 constexpr int FIRST_COARSE_LEVEL = 15;
 constexpr int LAST_COARSE_LEVEL = 18;
 constexpr double CLIPMAP_UNITS_PER_METRE = 100.0;
 // a level is this many radii across (it is snapped by one)
 constexpr double RADII_PER_LEVEL = 4.0;
-// a level's depth reaches this many radii either side of the camera (ZRangeScale)
+// a level's depth reaches this many radii either side of the camera
 constexpr double Z_RANGE_RADII = 1000.0;
 // each level: 128 x 128 pages of 128 x 128 texels
 constexpr uint32_t PAGE_SIZE = 128;
@@ -39,7 +39,7 @@ constexpr double TEXELS_XY = double(PAGE_SIZE * PAGES_XY);
 // the pages' pyramid per level: 128^2 + 64^2 + ... + 1 entries, mips 0 to 7
 constexpr uint32_t PAGE_MIP_ENTRIES = 21845;
 constexpr uint32_t PAGE_MIPS = 8;
-// the physical pool (r.Shadow.Virtual.MaxPhysicalPages), in rows of pages
+// the physical pool: the most pages held at once, in rows of pages
 constexpr uint32_t POOL_PAGES = 2048;
 constexpr uint32_t POOL_PAGES_PER_ROW = 64;
 constexpr uint32_t PAGE_TABLE_HEADER_BYTES = 16;

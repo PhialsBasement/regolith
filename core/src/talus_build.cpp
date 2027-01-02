@@ -33,12 +33,12 @@ constexpr size_t GROUP_SIZE = 8;
 // more levels than a 32-bit triangle count can halve through
 constexpr uint32_t MAX_LEVELS = 40;
 constexpr int32_t NO_GROUP = -1;
-// voxel groups (GroupVoxelClusters): merged by Morton order until each
+// voxel groups: merged by Morton order until each
 // holds MIN_VOXEL_GROUP, never past MAX_VOXEL_GROUP; searching this far
 constexpr size_t MIN_VOXEL_GROUP = 8;
 constexpr size_t MAX_VOXEL_GROUP = 32;
 constexpr int VOXEL_MERGE_RADIUS = 16;
-// a level of at most this many clusters is one group (ClusterDAG's MaxGroupSize)
+// a level of at most this many clusters is one group
 constexpr size_t MAX_GROUP = 32;
 // A lone voxel root may be made coarser while it has more bricks than
 // each of these, into clusters of at most that many: one level per
@@ -46,7 +46,7 @@ constexpr size_t MAX_GROUP = 32;
 constexpr uint32_t EXTRA_VOXEL_ROOT_SIZES[] = { 64, 32 };
 constexpr uint32_t TOP_EXTRA_VOXEL_LEVELS = 2;
 constexpr uint32_t PART_EXTRA_VOXEL_LEVELS = 0;
-// ReduceGroup: the first voxel size from the group's area, then grown
+// making a group voxels: the first voxel size from the group's area, then grown
 // until the voxels fit; at most this many tries
 constexpr float VOXEL_SIZE_FACTOR = 0.75f;
 constexpr float VOXEL_GROWTH = 1.1f;
@@ -228,7 +228,7 @@ private:
 	}
 
 	// The most elements a cluster made from p_working may hold, or 0 when
-	// p_working is done (as ClusterDAG's level loop): one triangle cluster
+	// p_working is done: one triangle cluster
 	// is a root; one voxel cluster goes on to the extra voxel root sizes.
 	uint32_t level_cluster_size(const std::vector<uint32_t> &p_working) const {
 		if (p_working.size() > 1) {
@@ -395,7 +395,7 @@ private:
 
 	// A small level is one group; else triangle clusters are grouped by
 	// shared edges, voxel clusters by position, and a lone one of either
-	// kind joins the others (ClusterDAG).
+	// kind joins the others.
 	std::vector<std::vector<uint32_t>> group_level(const std::vector<uint32_t> &p_working) const {
 		if (p_working.size() <= MAX_GROUP) {
 			return { p_working };
@@ -436,7 +436,7 @@ private:
 		return groups;
 	}
 
-	// GroupVoxelClusters: start from the clusters each group made, then
+	// Voxel clusters by position: start from the clusters each group made, then
 	// merge neighbours along a Morton order, the pair whose bounds grow
 	// least, while either is under MIN_VOXEL_GROUP and both fit MAX_VOXEL_GROUP.
 	std::vector<std::vector<uint32_t>> group_voxels(const std::vector<uint32_t> &p_clusters) const {
@@ -575,7 +575,7 @@ private:
 		return locks;
 	}
 
-	// ReduceGroup: the group as triangles (if all its children are), then,
+	// The group made coarser: as triangles (if all its children are), then,
 	// where voxels may be used, as voxels if those come out closer.
 	Reduced reduce(const std::vector<uint32_t> &p_group) const {
 		Reduced r;
@@ -640,12 +640,12 @@ private:
 		return error;
 	}
 
-	// ReduceGroup's voxel path: voxels sized from the group's area (and never
+	// The group as voxels, sized from the group's area (and never
 	// finer than its children), grown until they fit; used if that size is
 	// under p_simplify_error.
 	bool make_voxels(const std::vector<uint32_t> &p_group, float p_child_error, uint32_t p_vertices, uint32_t p_elements,
 			double p_area, float p_simplify_error, Reduced &r_out) const {
-		// GetMaxParents: two clusters' worth of elements per parent
+		// each parent stands for two clusters' worth of elements
 		const uint32_t per_parent = 2 * cluster_size_;
 		const uint32_t parents = std::max(1u, (p_elements + per_parent - 1) / per_parent);
 		const size_t target_bricks = size_t(parents) * cluster_size_;
